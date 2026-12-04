@@ -1,4 +1,8 @@
 require('dotenv').config();
+const http   = require('http');
+const crypto = require('crypto');
+const fs     = require('fs');
+const path   = require('path');
 const {
   Client, GatewayIntentBits, Events, EmbedBuilder, PermissionFlagsBits,
   ActionRowBuilder, ButtonBuilder, ButtonStyle, AuditLogEvent,
@@ -15,6 +19,15 @@ const VERIFY_ROLE = process.env.VERIFY_ROLE_ID;
 const OWNER_ID    = process.env.OWNER_ID;
 // Mga pinagkakatiwalaang user/bot ID (comma-separated). Sila lang at ang owner ang exempt sa Anti-Nuke.
 const WHITELIST   = (process.env.WHITELIST_IDS || '').split(',').map(x => x.trim()).filter(Boolean);
+
+// Verification website
+const PORT       = process.env.PORT || 3000;
+const PUBLIC_URL = (process.env.PUBLIC_URL
+  || (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : '')).replace(/\/+$/, '');
+const IMAGE_URL  = process.env.VERIFY_IMAGE_URL;          // optional: sariling image/GIF link
+const BANNER     = path.join(__dirname, 'banner.png');    // gagamitin kung walang VERIFY_IMAGE_URL
+const TS_SITE    = process.env.TURNSTILE_SITE_KEY;        // optional: Cloudflare Turnstile CAPTCHA
+const TS_SECRET  = process.env.TURNSTILE_SECRET_KEY;
 
 if (!TOKEN) { console.error('[ERROR] Walang DISCORD_TOKEN sa .env'); process.exit(1); }
 
@@ -33,6 +46,7 @@ const EMOJI_IDS = {
 };
 
 const E = {};
+const loadedEmojis = new Set();
 for (const [name, id] of Object.entries(EMOJI_IDS)) {
   E[name] = `<:${name}:${id}>`;
 }
@@ -48,6 +62,7 @@ async function loadEmojis(app) {
       || app.client.emojis.cache.get(id);
     if (!found) { console.warn(`[EMOJIS] Hindi mahanap: ${name}`); continue; }
     E[name] = found.toString(); // automatic <a:name:id> kung animated
+    loadedEmojis.add(name);
     if (!found.animated) console.warn(`[EMOJIS] Static (hindi gagalaw): ${name}`);
   }
 }
@@ -189,11 +204,11 @@ async function handleAntiSpam(message) {
     const muted = await timeoutUser(
       member,
       CONFIG.spam.muteDuration,
-      'Anti-Spam: Sobrang bilis mag-send ng messages'
+      'Anti-Spam: Sending messages too fast'
     );
 
     message.channel.send({
-      content: `${message.author} ${E.warning} Huwag mag-spam! Na-timeout ka ng **${CONFIG.spam.muteDuration / 60000} minuto**.`,
+      content: `${message.author} ${E.warning} No spamming, please! You got a **${CONFIG.spam.muteDuration / 60000}-minute** timeout. Chill muna!`,
     }).then(m => setTimeout(() => m.delete().catch(() => {}), 5000)).catch(() => {});
 
     await sendLog(message.guild, secEmbed(
@@ -204,7 +219,7 @@ async function handleAntiSpam(message) {
         `${E.arrow} **Messages:** ${entry.count} in ${CONFIG.spam.timeWindow / 1000}s`,
         `${E.arrow} **Action:** ${muted
           ? `Timeout (${CONFIG.spam.muteDuration / 60000} min)`
-          : 'Hindi ma-timeout (check permissions)'}`,
+          : 'Could not timeout (check permissions)'}`,
       ].join('\n'),
       RED
     ).setThumbnail(message.author.displayAvatarURL()));
@@ -219,16 +234,56 @@ const raids   = new Map(); // guildId -> { timer, oldLevel, pausedInvites }
 
 const isRaid = guildId => raids.has(guildId);
 
+// Mga permission na pinapatay habang naka-lockdown
+const LOCK_PERMS = [
+  'SendMessages', 'SendMessagesInThreads', 'CreatePublicThreads',
+  'CreatePrivateThreads', 'AddReactions', 'CreateInstantInvite',
+];
+
+// Ni-lo-lock ang @everyone at verify role. Naka-save sa state.undo ang pagbalik.
+async function lockServer(guild, state) {
+  const mask = LOCK_PERMS.reduce((bits, p) => bits | PermissionFlagsBits[p], 0n);
+  let failed = 0;
+
+  for (const roleId of [...new Set([guild.id, VERIFY_ROLE].filter(Boolean))]) {
+    const role = await guild.roles.fetch(roleId).catch(() => null);
+    if (!role) continue;
+
+    // 1. Server-wide permissions ng role
+    const removed = role.permissions.bitfield & mask;
+    if (removed) {
+      try {
+        await role.setPermissions(role.permissions.bitfield & ~mask, 'Anti-Raid lockdown');
+        state.undo.push(() => role.setPermissions(role.permissions.bitfield | removed, 'Raid is over'));
+      } catch { failed++; }
+    }
+
+    // 2. Mga channel na may sariling "allow" para sa role
+    for (const ch of guild.channels.cache.values()) {
+      const ow = ch.permissionOverwrites?.cache.get(roleId);
+      const allowed = LOCK_PERMS.filter(p => ow?.allow.has(PermissionFlagsBits[p], false));
+      if (!allowed.length) continue;
+      const set = value => Object.fromEntries(allowed.map(p => [p, value]));
+      try {
+        await ch.permissionOverwrites.edit(roleId, set(null), { reason: 'Anti-Raid lockdown' });
+        state.undo.push(() => ch.permissionOverwrites.edit(roleId, set(true), { reason: 'Raid is over' }));
+      } catch { failed++; }
+    }
+  }
+  return failed;
+}
+
 function armRaidTimer(guild, state) {
   clearTimeout(state.timer);
-  state.timer = setTimeout(() => stopRaid(guild, 'Walang bagong mass join.'), CONFIG.raid.duration);
+  state.timer = setTimeout(() => stopRaid(guild, 'No new mass joins. Safe na!'), CONFIG.raid.duration);
 }
 
 async function startRaid(guild, reason) {
   if (isRaid(guild.id)) return;
-  const state = { timer: null, oldLevel: null, pausedInvites: false };
+  const state = { timer: null, oldLevel: null, pausedInvites: false, undo: [], locking: null };
   raids.set(guild.id, state);
   armRaidTimer(guild, state);
+  state.locking = lockServer(guild, state).catch(() => 1);
 
   const level = guild.verificationLevel;
   if (level !== GuildVerificationLevel.VeryHigh) {
@@ -240,13 +295,16 @@ async function startRaid(guild, reason) {
       .then(() => { state.pausedInvites = true; }).catch(() => {});
   }
 
+  const failed = await state.locking;
+
   await sendLog(guild, secEmbed(
     `${E.warning} RAID MODE ON — SERVER LOCKDOWN`,
     [
-      `${E.arrow} **Dahilan:** ${reason}`,
-      `${state.oldLevel !== null ? E.Good : E.WRONG} **Verification level:** ${guild.verificationLevel === GuildVerificationLevel.VeryHigh || state.oldLevel !== null ? 'Highest' : 'Hindi nabago'}`,
-      `${state.pausedInvites ? E.Good : E.WRONG} **Invites:** ${state.pausedInvites ? 'Naka-pause' : 'Hindi nabago'}`,
-      `${E.angry} **Bagong sasali:** ${CONFIG.raid.action.toUpperCase()}`,
+      `${E.arrow} **Reason:** ${reason}`,
+      `${state.oldLevel !== null ? E.Good : E.WRONG} **Verification level:** ${guild.verificationLevel === GuildVerificationLevel.VeryHigh || state.oldLevel !== null ? 'Highest' : 'Not changed'}`,
+      `${state.pausedInvites ? E.Good : E.WRONG} **Invites:** ${state.pausedInvites ? 'Paused' : 'Not changed'}`,
+      `${failed ? E.WRONG : E.Good} **Channels:** ${failed ? `${failed} could not be locked (check permissions)` : 'Locked'}`,
+      `${E.angry} **New joins:** ${CONFIG.raid.action.toUpperCase()}`,
     ].join('\n'),
     RED
   ));
@@ -259,12 +317,16 @@ async function stopRaid(guild, reason) {
   joinMap.delete(guild.id);
   clearTimeout(state.timer);
 
-  if (state.oldLevel !== null) await guild.setVerificationLevel(state.oldLevel, 'Tapos na ang raid').catch(() => {});
+  // Hintaying matapos ang pag-lock bago ibalik
+  await state.locking;
+  for (const undo of state.undo) await undo().catch(() => {});
+
+  if (state.oldLevel !== null) await guild.setVerificationLevel(state.oldLevel, 'Raid is over').catch(() => {});
   if (state.pausedInvites) await guild.disableInvites(false).catch(() => {});
 
   await sendLog(guild, secEmbed(
     `${E.Good} Raid Mode OFF`,
-    `${E.arrow} ${reason}\n${E.Good} Tinanggal na ang lockdown.`,
+    `${E.arrow} ${reason}\n${E.Good} Lockdown lifted. Balik na sa normal!`,
     GREEN
   ));
 }
@@ -273,7 +335,7 @@ async function removeRaider(member, reason) {
   const { guild } = member;
   await member.send({ embeds: [secEmbed(
     `${E.warning} ${guild.name} — Security`,
-    `${E.arrow} ${reason}\n${E.arrow} Subukan ulit mamaya.`,
+    `${E.arrow} ${reason}\n${E.arrow} Please try again later. Pasensya na!`,
     YELLOW
   )] }).catch(() => {});
 
@@ -285,11 +347,11 @@ async function removeRaider(member, reason) {
   } catch { ok = false; }
 
   await sendLog(guild, secEmbed(
-    ok ? `${E.angry} Raider ${ban ? 'Banned' : 'Kicked'}` : `${E.WRONG} Hindi Natanggal ang Raider`,
+    ok ? `${E.angry} Raider ${ban ? 'Banned' : 'Kicked'}` : `${E.WRONG} Failed to Remove Raider`,
     [
       `${E.arrow} **User:** ${member.user.tag} (\`${member.id}\`)`,
       `${E.arrow} **Account Age:** <t:${Math.floor(member.user.createdTimestamp / 1000)}:R>`,
-      `${E.warning} **Dahilan:** ${reason}`,
+      `${E.warning} **Reason:** ${reason}`,
     ].join('\n'),
     ok ? YELLOW : RED
   ));
@@ -308,20 +370,20 @@ async function handleAntiRaid(member) {
 
   if (isRaid(guild.id)) {
     armRaidTimer(guild, raids.get(guild.id));
-    return removeRaider(member, 'Naka-raid mode ang server.');
+    return removeRaider(member, 'The server is in raid mode.');
   }
 
   if (joins.length >= CONFIG.raid.joinThreshold) {
     joinMap.set(guild.id, []);
-    await startRaid(guild, `${joins.length} joins sa loob ng ${CONFIG.raid.joinWindow / 1000}s`);
+    await startRaid(guild, `${joins.length} joins within ${CONFIG.raid.joinWindow / 1000}s`);
     // Pati ang mga naunang sumali sa parehong wave ay tatanggalin
-    const results = await Promise.all(joins.map(j => removeRaider(j.member, 'Kasama sa mass join.')));
+    const results = await Promise.all(joins.map(j => removeRaider(j.member, 'Part of a mass join.')));
     return results[results.length - 1];
   }
 
   const ageDays = (now - member.user.createdTimestamp) / 86400000;
   if (ageDays < CONFIG.raid.minAccountAgeDays) {
-    return removeRaider(member, `Masyadong bago ang account (kulang sa ${CONFIG.raid.minAccountAgeDays} araw).`);
+    return removeRaider(member, `Your account is too new (less than ${CONFIG.raid.minAccountAgeDays} days old).`);
   }
   return false;
 }
@@ -373,7 +435,7 @@ async function checkEscalation(guild, entry) {
     const oldBits = BigInt(change.old ?? 0);
     if (!(BigInt(change.new ?? 0) & ~oldBits & DANGEROUS)) return null;
     const role = await guild.roles.fetch(entry.targetId).catch(() => null);
-    await role?.setPermissions(oldBits, 'Anti-Nuke: ibinalik ang permissions').catch(() => {});
+    await role?.setPermissions(oldBits, 'Anti-Nuke: permissions reverted').catch(() => {});
     return 'Dangerous Permission Grant';
   }
   if (entry.action === AuditLogEvent.MemberRoleUpdate) {
@@ -384,7 +446,7 @@ async function checkEscalation(guild, entry) {
     });
     if (!bad.length) return null;
     const target = await guild.members.fetch(entry.targetId).catch(() => null);
-    for (const r of bad) await target?.roles.remove(r.id, 'Anti-Nuke: delikadong role').catch(() => {});
+    for (const r of bad) await target?.roles.remove(r.id, 'Anti-Nuke: dangerous role').catch(() => {});
     return 'Dangerous Role Given';
   }
   return null;
@@ -454,13 +516,13 @@ async function punish(guild, userId, reason) {
   if (CONFIG.nuke.punishment === 'ban') {
     try {
       await guild.members.ban(userId, { reason });
-      return `${E.Good} **Parusa:** BANNED`;
+      return `${E.Good} **Punishment:** BANNED. Paalam!`;
     } catch {}
   }
   const ok = await stripPerms(guild, userId, reason);
   return ok
-    ? `${E.warning} **Parusa:** Tinanggalan ng roles`
-    : `${E.WRONG} **HINDI NAPARUSAHAN** — itaas ang role ng bot at i-check agad!`;
+    ? `${E.warning} **Punishment:** Roles removed`
+    : `${E.WRONG} **NOT PUNISHED** — move the bot role higher and check agad!`;
 }
 
 async function handleAuditEntry(entry, guild) {
@@ -510,8 +572,8 @@ async function handleAuditEntry(entry, guild) {
       `${E.angry} **Suspect:** <@${userId}> (\`${userId}\`)`,
       `${E.arrow} **Actions:** ${list.map(a => a.label).join(', ').slice(0, 1000)}`,
       result,
-      `${E.Good} **Nabawi:** ${reverted} sa ${list.length} action`,
-      `${E.warning} I-review agad ang server!`,
+      `${E.Good} **Restored:** ${reverted} of ${list.length} actions`,
+      `${E.warning} Review the server agad!`,
     ].join('\n'),
     RED
   );
@@ -553,10 +615,10 @@ async function handleAntiLink(message) {
   await message.delete().catch(() => {});
 
   message.channel.send({
-    content: `${message.author} ${E.WRONG} Hindi allowed ang mag-send ng links dito!`,
+    content: `${message.author} ${E.WRONG} Links are not allowed here, bawal po!`,
   }).then(m => setTimeout(() => m.delete().catch(() => {}), 5000)).catch(() => {});
 
-  await timeoutUser(message.member, 2 * 60 * 1000, 'Anti-Link: Nagpadala ng hindi allowed na link');
+  await timeoutUser(message.member, 2 * 60 * 1000, 'Anti-Link: Sent a blocked link');
 
   await sendLog(message.guild, secEmbed(
     `${E.WRONG} Link Blocked`,
@@ -571,94 +633,248 @@ async function handleAntiLink(message) {
 }
 
 // ============================================================
-// AUTO-VERIFY
+// AUTO-VERIFY (sa website)
 // ============================================================
+const LINK_TTL = 10 * 60 * 1000;
+const SIGN_KEY = crypto.createHash('sha256').update(`verify:${TOKEN}`).digest();
+
+const sign = data => crypto.createHmac('sha256', SIGN_KEY).update(data).digest('base64url');
+
+function makeToken(guildId, userId) {
+  const data = `${guildId}.${userId}.${Date.now() + LINK_TTL}`;
+  return `${data}.${sign(data)}`;
+}
+
+function readToken(token) {
+  const [guildId, userId, expires, mac] = String(token || '').split('.');
+  if (!mac) return null;
+  const good = Buffer.from(sign(`${guildId}.${userId}.${expires}`));
+  const given = Buffer.from(mac);
+  if (given.length !== good.length || !crypto.timingSafeEqual(given, good)) return null;
+  if (Date.now() > Number(expires)) return null;
+  return { guildId, userId };
+}
+
+// Naglalagay lang ng emoji sa button kung na-load talaga ito
+function withEmoji(button, name, fallback) {
+  return button.setEmoji(loadedEmojis.has(name) ? E[name] : fallback);
+}
+
 async function sendVerifyPanel(channel) {
   const embed = new EmbedBuilder()
     .setColor(PURPLE)
-    .setTitle(`${E.Good} Server Verification`)
+    .setTitle(`${E.Good} Server Verification ${E.Good}`)
     .setDescription([
-      `**${E.arrow} Pindutin ang button sa ibaba para ma-verify at ma-access ang server.**`,
+      `${E.arrow} **Click \`Verify Me\` below.**`,
+      `${E.arrow} **Open the link and finish verifying on the website.**`,
+      `${E.arrow} **You'll get server access right after. Ganun lang kadali!**`,
       '',
-      `${E.warning} Sa pag-verify, sumasang-ayon ka sa mga rules ng server.`,
-      `${E.Good} Para maprotektahan ang server laban sa mga bot at raiders.`,
+      `${E.warning} By verifying, you agree to the server rules.`,
+      `${E.angry} Bawal ang bots, raiders, and spammers.`,
+      `${E.weed} Enjoy your stay sa **${channel.guild.name}**!`,
     ].join('\n'))
     .setTimestamp();
 
+  const files = [];
+  if (IMAGE_URL) embed.setImage(IMAGE_URL);
+  else if (fs.existsSync(BANNER)) {
+    files.push(BANNER);
+    embed.setImage('attachment://banner.png');
+  }
+
   const row = new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId('sec_verify')
-      .setLabel('✅ Verify Me')
-      .setStyle(ButtonStyle.Success),
-    new ButtonBuilder()
-      .setCustomId('sec_rules')
-      .setLabel('📋 View Rules')
-      .setStyle(ButtonStyle.Secondary)
+    withEmoji(new ButtonBuilder().setCustomId('sec_verify').setLabel('Verify Me').setStyle(ButtonStyle.Success), 'Good', '✅'),
+    withEmoji(new ButtonBuilder().setCustomId('sec_rules').setLabel('View Rules').setStyle(ButtonStyle.Secondary), 'warning', '📋')
   );
 
-  await channel.send({ embeds: [embed], components: [row] });
+  await channel.send({ embeds: [embed], components: [row], files });
+}
+
+// Dahilan kung bakit hindi puwedeng mag-verify, o null kung puwede
+function verifyBlocker(guildId) {
+  if (isRaid(guildId)) return 'Verification is temporarily closed because of a raid.';
+  if (!VERIFY_ROLE) return 'VERIFY_ROLE_ID is missing in the bot settings.';
+  return null;
 }
 
 async function handleVerifyButton(interaction) {
+  const reply = (title, desc, color, components = []) => interaction.reply({
+    embeds: [secEmbed(title, desc, color)], components, flags: MessageFlags.Ephemeral,
+  });
+
   if (interaction.customId === 'sec_verify') {
-    if (isRaid(interaction.guild.id)) {
-      return interaction.reply({
-        embeds: [secEmbed(`${E.warning} Naka-Lockdown`, `${E.arrow} Pansamantalang sarado ang verification dahil sa raid.`, RED)],
-        flags: MessageFlags.Ephemeral,
-      });
+    const blocker = verifyBlocker(interaction.guild.id);
+    if (blocker) return reply(`${E.warning} Not Available, Teka Muna`, `${E.arrow} ${blocker}`, RED);
+    if (interaction.member.roles.cache.has(VERIFY_ROLE)) {
+      return reply(`${E.Good} Already Verified`, `${E.arrow} You're all set, wala ka nang gagawin.`, GREEN);
     }
-    if (!VERIFY_ROLE) {
-      return interaction.reply({ content: `${E.warning} Walang VERIFY_ROLE_ID sa .env.`, flags: MessageFlags.Ephemeral });
+    if (!PUBLIC_URL) {
+      return reply(`${E.WRONG} No Website Yet`, `${E.arrow} The bot domain is not set up yet. Please tell an admin.`, RED);
     }
-
-    const role = await interaction.guild.roles.fetch(VERIFY_ROLE).catch(() => null);
-    if (!role) {
-      return interaction.reply({ content: `${E.WRONG} Hindi mahanap ang verify role.`, flags: MessageFlags.Ephemeral });
-    }
-
-    const member = interaction.member;
-    if (member.roles.cache.has(role.id)) {
-      return interaction.reply({ content: `${E.Good} Verified ka na!`, flags: MessageFlags.Ephemeral });
-    }
-
-    await member.roles.add(role, 'Self-verified').catch(() => {});
-
-    await interaction.reply({
-      embeds: [secEmbed(
-        `${E.Good} Verified!`,
-        `${E.arrow} Maligayang pagdating sa **${interaction.guild.name}**!\n${E.Good} Na-verify ka na at puwede ka nang mag-access ng server.`,
-        GREEN
-      )],
-      flags: MessageFlags.Ephemeral,
-    });
-
-    await sendLog(interaction.guild, secEmbed(
-      `${E.Good} Member Verified`,
+    const link = new ButtonBuilder()
+      .setLabel('Open Verification Site')
+      .setStyle(ButtonStyle.Link)
+      .setURL(`${PUBLIC_URL}/verify?token=${makeToken(interaction.guild.id, interaction.user.id)}`);
+    return reply(
+      `${E.Good} One More Step, Lodi`,
       [
-        `${E.arrow} **User:** ${member.user.tag} (\`${member.id}\`)`,
-        `${E.arrow} **Account Age:** <t:${Math.floor(member.user.createdTimestamp / 1000)}:R>`,
+        `${E.arrow} Click the button below to verify on the website.`,
+        `${E.warning} This link is for you only (sa'yo lang) and expires in **10 minutes**.`,
       ].join('\n'),
-      GREEN
-    ).setThumbnail(member.user.displayAvatarURL()));
+      PURPLE,
+      [new ActionRowBuilder().addComponents(withEmoji(link, 'arrow', '🔗'))]
+    );
   }
 
   if (interaction.customId === 'sec_rules') {
-    await interaction.reply({
-      embeds: [secEmbed(
-        `${E.warning} Server Rules`,
-        [
-          `${E.arrow} 1. Maging respectful sa lahat.`,
-          `${E.arrow} 2. Walang spam o flood ng messages.`,
-          `${E.arrow} 3. Walang unsolicited links o advertisements.`,
-          `${E.arrow} 4. Sundin ang Discord Terms of Service.`,
-          `${E.arrow} 5. Makipagtulungan sa staff.`,
-        ].join('\n'),
-        BLUE
-      )],
-      flags: MessageFlags.Ephemeral,
-    });
+    return reply(
+      `${E.warning} Server Rules`,
+      [
+        `${E.arrow} 1. Be respectful to everyone. Respeto lang!`,
+        `${E.arrow} 2. No spamming or message flooding.`,
+        `${E.arrow} 3. No unsolicited links or ads.`,
+        `${E.arrow} 4. Follow the Discord Terms of Service.`,
+        `${E.arrow} 5. Cooperate with the staff.`,
+      ].join('\n'),
+      BLUE
+    );
   }
 }
+
+async function grantVerify({ guildId, userId }) {
+  const blocker = verifyBlocker(guildId);
+  if (blocker) return { ok: false, message: blocker };
+  const guild = client.guilds.cache.get(guildId);
+  const member = await guild?.members.fetch(userId).catch(() => null);
+  if (!member) return { ok: false, message: 'You are no longer in the server. Join ulit, then verify.' };
+  if (member.roles.cache.has(VERIFY_ROLE)) return { ok: true, message: 'You are already verified.' };
+  try { await member.roles.add(VERIFY_ROLE, 'Website verification'); }
+  catch { return { ok: false, message: 'Could not give you the role. Please tell an admin.' }; }
+
+  await sendLog(guild, secEmbed(
+    `${E.Good} Member Verified (Website)`,
+    [
+      `${E.arrow} **User:** ${member.user.tag} (\`${member.id}\`)`,
+      `${E.arrow} **Account Age:** <t:${Math.floor(member.user.createdTimestamp / 1000)}:R>`,
+    ].join('\n'),
+    GREEN
+  ).setThumbnail(member.user.displayAvatarURL()));
+
+  return { ok: true, message: 'You are verified! Balik ka na sa Discord.' };
+}
+
+// ------------------------------------------------------------
+// WEBSITE
+// ------------------------------------------------------------
+const esc = t => String(t).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+
+function page(title, body) {
+  const image = IMAGE_URL || (fs.existsSync(BANNER) ? '/banner.png' : '');
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${esc(title)}</title>
+${TS_SITE ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>' : ''}
+<style>
+*{box-sizing:border-box;margin:0}
+body{min-height:100vh;display:grid;place-items:center;padding:16px;font-family:system-ui,sans-serif;color:#f5f3ff;
+ background:radial-gradient(circle at top,#3b0764,#0b0613 65%)}
+main{width:100%;max-width:420px;background:#171022;border:1px solid #9333ea66;border-radius:18px;overflow:hidden;
+ text-align:center;box-shadow:0 0 60px #9333ea55;animation:up .5s ease}
+img.banner{width:100%;display:block}
+section{padding:24px}
+img.avatar{width:80px;height:80px;border-radius:50%;border:3px solid #9333ea;animation:glow 2s infinite}
+h1{font-size:22px;margin:14px 0 8px}
+p{color:#c4b5d9;line-height:1.5;margin-bottom:16px}
+label{display:flex;gap:10px;justify-content:center;margin-bottom:16px;cursor:pointer}
+button{width:100%;padding:14px;border:0;border-radius:10px;background:#9333ea;color:#fff;font-size:16px;font-weight:700;cursor:pointer}
+button:hover{background:#a855f7}
+.cf-turnstile{display:flex;justify-content:center;margin-bottom:16px}
+@keyframes up{from{opacity:0;transform:translateY(20px)}}
+@keyframes glow{50%{box-shadow:0 0 24px #a855f7}}
+</style></head><body><main>
+${image ? `<img class="banner" src="${esc(image)}" alt="">` : ''}
+<section>${body}</section></main></body></html>`;
+}
+
+function send(res, status, html) {
+  res.writeHead(status, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Referrer-Policy': 'no-referrer',
+  });
+  res.end(html);
+}
+
+const message = (title, text) => page(title, `<h1>${esc(title)}</h1><p>${esc(text)}</p>`);
+const expired = res => send(res, 400, message('❌ Invalid or Expired Link', 'Go back to Discord and click Verify Me ulit.'));
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    req.on('data', chunk => { body += chunk; if (body.length > 10000) req.destroy(); });
+    req.on('end', () => resolve(new URLSearchParams(body)));
+    req.on('error', reject);
+  });
+}
+
+async function passedCaptcha(response) {
+  if (!TS_SITE || !TS_SECRET) return true;
+  const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+    method: 'POST',
+    body: new URLSearchParams({ secret: TS_SECRET, response: response || '' }),
+  });
+  return (await res.json()).success === true;
+}
+
+async function handleWeb(req, res) {
+  const url = new URL(req.url, 'http://localhost');
+
+  if (url.pathname === '/banner.png' && fs.existsSync(BANNER)) {
+    res.writeHead(200, { 'Content-Type': 'image/png' });
+    return fs.createReadStream(BANNER).pipe(res);
+  }
+  if (url.pathname === '/') return send(res, 200, message('🛡️ Security Bot', 'The verification site is online. Gising kami!'));
+  if (url.pathname !== '/verify') return send(res, 404, message('404', 'There is no page here, wala po.'));
+
+  if (req.method === 'GET') {
+    const token = url.searchParams.get('token');
+    const data = readToken(token);
+    if (!data) return expired(res);
+    const guild = client.guilds.cache.get(data.guildId);
+    const member = await guild?.members.fetch(data.userId).catch(() => null);
+    if (!member) return expired(res);
+    return send(res, 200, page('Verification', `
+<img class="avatar" src="${esc(member.user.displayAvatarURL({ extension: 'png', size: 128 }))}" alt="">
+<h1>Hi, ${esc(member.user.username)}!</h1>
+<p>Verify to access <b>${esc(guild.name)}</b>. Mabilis lang!</p>
+<form method="post" action="/verify">
+<input type="hidden" name="token" value="${esc(token)}">
+<label><input type="checkbox" name="agree" required> I agree to the rules</label>
+${TS_SITE ? `<div class="cf-turnstile" data-sitekey="${esc(TS_SITE)}" data-theme="dark"></div>` : ''}
+<button type="submit">✅ Verify Me</button>
+</form>`));
+  }
+
+  if (req.method === 'POST') {
+    const form = await readBody(req);
+    const data = readToken(form.get('token'));
+    if (!data) return expired(res);
+    if (!form.get('agree') || !(await passedCaptcha(form.get('cf-turnstile-response')))) {
+      return send(res, 400, message('❌ Not Finished', 'Go back, check the box, and complete the CAPTCHA muna.'));
+    }
+    const result = await grantVerify(data);
+    return send(res, result.ok ? 200 : 403, message(result.ok ? '✅ Success, Ayos!' : '❌ Not Verified', result.message));
+  }
+
+  send(res, 405, message('405', 'Not allowed, bawal.'));
+}
+
+const web = http.createServer((req, res) => handleWeb(req, res).catch(err => {
+  console.error('[WEB ERROR]', err.message);
+  if (!res.headersSent) send(res, 500, message('❌ Something Went Wrong', 'Please try again later, saglit lang.'));
+}));
+web.listen(PORT, () => console.log(`[WEB] Port ${PORT} | ${PUBLIC_URL || 'WALA PANG DOMAIN'}`));
 
 // ============================================================
 // SLASH COMMANDS
@@ -675,26 +891,27 @@ function addCmd(name, desc, run, build, perm) {
   commands.set(name, { data, run });
 }
 
-addCmd('setup-verify', 'Mag-send ng verification panel dito', async i => {
+addCmd('setup-verify', 'Send the verification panel here', async i => {
+  await i.deferReply({ flags: MessageFlags.Ephemeral });
   await sendVerifyPanel(i.channel);
-  await i.reply({ content: `${E.Good} Naka-send na ang verify panel.`, flags: MessageFlags.Ephemeral });
+  await i.editReply({ embeds: [secEmbed(`${E.Good} Done Na`, `${E.arrow} The verify panel has been sent.`, GREEN)] });
 }, null, PermissionFlagsBits.Administrator);
 
-addCmd('raidmode', 'I-toggle ang raid mode manually', async i => {
+addCmd('raidmode', 'Toggle raid mode manually', async i => {
   const on = i.options.getString('action', true) === 'on';
   await i.deferReply({ flags: MessageFlags.Ephemeral });
-  if (on) await startRaid(i.guild, `Manual ni ${i.user}`);
-  else await stopRaid(i.guild, `In-off ni ${i.user}.`);
+  if (on) await startRaid(i.guild, `Manually enabled by ${i.user}`);
+  else await stopRaid(i.guild, `Turned off by ${i.user}.`);
   await i.editReply({ embeds: [secEmbed(
     on ? `${E.warning} Raid Mode ON` : `${E.Good} Raid Mode OFF`,
-    `${E.arrow} Raid mode ay **${on ? 'naka-on' : 'naka-off'}** na.`,
+    `${E.arrow} Raid mode is now **${on ? 'ON' : 'OFF'}** na.`,
     on ? RED : GREEN
   )] });
-}, c => c.addStringOption(o => o.setName('action').setDescription('on o off').setRequired(true)
+}, c => c.addStringOption(o => o.setName('action').setDescription('on or off').setRequired(true)
   .addChoices({ name: 'On', value: 'on' }, { name: 'Off', value: 'off' })),
 PermissionFlagsBits.Administrator);
 
-addCmd('security-status', 'Tingnan ang security status', async i => {
+addCmd('security-status', 'View the security status', async i => {
   const embed = new EmbedBuilder()
     .setColor(PURPLE)
     .setTitle(`${E.Good} Security Status`)
@@ -702,7 +919,7 @@ addCmd('security-status', 'Tingnan ang security status', async i => {
       { name: `${E.warning} Raid Mode`, value: isRaid(i.guild.id) ? `${E.angry} LOCKDOWN` : `${E.Good} Normal`, inline: true },
       { name: `${E.angry} Anti-Raid`,   value: `${E.Good} ${CONFIG.raid.joinThreshold} joins/${CONFIG.raid.joinWindow / 1000}s`, inline: true },
       { name: `${E.WRONG} Anti-Nuke`,   value: i.guild.members.me?.permissions.has(PermissionFlagsBits.Administrator)
-        ? `${E.Good} Active` : `${E.warning} Kulang ang permission ng bot`, inline: true },
+        ? `${E.Good} Active` : `${E.warning} Bot is missing permissions`, inline: true },
       { name: `${E.angry} Anti-Spam`,   value: `${E.Good} ${CONFIG.spam.maxMessages} msgs/${CONFIG.spam.timeWindow / 1000}s`, inline: true },
       { name: `${E.arrow} Anti-Link`,   value: `${E.Good} Active`, inline: true },
       { name: `${E.Good} Auto-Verify`,  value: VERIFY_ROLE ? `${E.Good} Configured` : `${E.WRONG} Not configured`, inline: true },
@@ -712,20 +929,20 @@ addCmd('security-status', 'Tingnan ang security status', async i => {
   await i.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
 }, null, PermissionFlagsBits.ManageGuild);
 
-addCmd('unmute', 'Alisin ang timeout ng isang user', async i => {
+addCmd('unmute', 'Remove a user\'s timeout', async i => {
   const user   = i.options.getUser('user', true);
   const member = await i.guild.members.fetch(user.id).catch(() => null);
-  if (!member) return i.reply({ content: `${E.WRONG} Hindi mahanap ang user.`, flags: MessageFlags.Ephemeral });
-  await member.timeout(null, `Manual unmute ni ${i.user.tag}`);
+  if (!member) return i.reply({ content: `${E.WRONG} User not found, wala siya.`, flags: MessageFlags.Ephemeral });
+  await member.timeout(null, `Manual unmute by ${i.user.tag}`);
   await i.reply({
     embeds: [secEmbed(
       `${E.Good} Unmuted`,
-      `${E.arrow} ${user} ay na-unmute na.`,
+      `${E.arrow} ${user} has been unmuted. Pwede na ulit mag-chat!`,
       GREEN
     )],
     flags: MessageFlags.Ephemeral,
   });
-}, c => c.addUserOption(o => o.setName('user').setDescription('User na ia-unmute').setRequired(true)),
+}, c => c.addUserOption(o => o.setName('user').setDescription('User to unmute').setRequired(true)),
 PermissionFlagsBits.ModerateMembers);
 
 // ============================================================
@@ -791,7 +1008,7 @@ client.on(Events.InteractionCreate, async interaction => {
       await cmd.run(interaction);
     } catch (err) {
       console.error(`[CMD ERROR] /${interaction.commandName}:`, err.message);
-      const reply = { content: `${E.WRONG} May error. Tingnan ang console.`, flags: MessageFlags.Ephemeral };
+      const reply = { content: `${E.WRONG} Something went wrong, check the console.`, flags: MessageFlags.Ephemeral };
       if (interaction.replied || interaction.deferred) await interaction.editReply(reply).catch(() => {});
       else await interaction.reply(reply).catch(() => {});
     }
