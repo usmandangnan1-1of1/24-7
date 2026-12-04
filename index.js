@@ -2,7 +2,8 @@ require('dotenv').config();
 const {
   Client, GatewayIntentBits, Events, EmbedBuilder, PermissionFlagsBits,
   ActionRowBuilder, ButtonBuilder, ButtonStyle, AuditLogEvent,
-  MessageFlags, InteractionContextType, SlashCommandBuilder
+  MessageFlags, InteractionContextType, SlashCommandBuilder,
+  GuildVerificationLevel
 } = require('discord.js');
 
 // ============================================================
@@ -12,6 +13,8 @@ const TOKEN       = process.env.DISCORD_TOKEN;
 const LOG_CHANNEL = process.env.LOG_CHANNEL_ID;
 const VERIFY_ROLE = process.env.VERIFY_ROLE_ID;
 const OWNER_ID    = process.env.OWNER_ID;
+// Mga pinagkakatiwalaang user/bot ID (comma-separated). Sila lang at ang owner ang exempt sa Anti-Nuke.
+const WHITELIST   = (process.env.WHITELIST_IDS || '').split(',').map(x => x.trim()).filter(Boolean);
 
 if (!TOKEN) { console.error('[ERROR] Walang DISCORD_TOKEN sa .env'); process.exit(1); }
 
@@ -35,15 +38,17 @@ for (const [name, id] of Object.entries(EMOJI_IDS)) {
 }
 
 async function loadEmojis(app) {
-  try {
-    const list = await app.emojis.fetch();
-    for (const name of Object.keys(EMOJI_IDS)) {
-      const found = list.find(e => e.name === name);
-      if (found) E[name] = found.toString(); // automatic <a:name:id> kung animated
-    }
-    console.log('[EMOJIS] Loaded:', Object.values(E).join(' '));
-  } catch (err) {
-    console.warn('[EMOJIS] Gagamitin ang backup IDs:', err.message);
+  let list = null;
+  try { list = await app.emojis.fetch(); }
+  catch (err) { console.warn('[EMOJIS] Hindi ma-fetch ang app emojis:', err.message); }
+
+  for (const [name, id] of Object.entries(EMOJI_IDS)) {
+    // Hanapin sa app emojis, tapos sa mga server emojis
+    const found = list?.get(id) || list?.find(e => e.name === name)
+      || app.client.emojis.cache.get(id);
+    if (!found) { console.warn(`[EMOJIS] Hindi mahanap: ${name}`); continue; }
+    E[name] = found.toString(); // automatic <a:name:id> kung animated
+    if (!found.animated) console.warn(`[EMOJIS] Static (hindi gagalaw): ${name}`);
   }
 }
 
@@ -57,13 +62,16 @@ const CONFIG = {
     muteDuration: 5 * 60 * 1000,
   },
   raid: {
-    joinThreshold: 8,
-    joinWindow:    10000,
-    action: 'kick',
+    joinThreshold:     5,
+    joinWindow:        10000,
+    action:            'kick',            // 'kick' o 'ban'
+    duration:          10 * 60 * 1000,    // humahaba habang may sumasali pa
+    minAccountAgeDays: 7,                 // 0 para i-off
   },
   nuke: {
-    maxActions: 3,
-    timeWindow: 10000,
+    maxScore:   3,                        // puntos bago parusahan
+    timeWindow: 30000,
+    punishment: 'ban',                    // 'ban' o 'strip'
   },
   allowedDomains: [
     'discord.com',
@@ -84,7 +92,6 @@ const client = new Client({
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.MessageContent,
     GatewayIntentBits.GuildModeration,
-    GatewayIntentBits.GuildWebhooks,
   ],
 });
 
@@ -134,11 +141,13 @@ async function timeoutUser(member, duration, reason) {
 async function stripPerms(guild, userId, reason) {
   try {
     const member = await guild.members.fetch(userId).catch(() => null);
-    if (!member || !member.manageable) return;
+    if (!member || !member.manageable) return false;
     const roles = member.roles.cache.filter(r => r.id !== guild.id && !r.managed);
     for (const [, role] of roles) await member.roles.remove(role, reason).catch(() => {});
     await member.timeout(28 * 24 * 60 * 60 * 1000, reason).catch(() => {});
-  } catch {}
+    return !member.roles.cache.some(r => r.permissions.any(
+      [PermissionFlagsBits.Administrator, PermissionFlagsBits.ManageChannels, PermissionFlagsBits.ManageRoles]));
+  } catch { return false; }
 }
 
 // ============================================================
@@ -205,127 +214,316 @@ async function handleAntiSpam(message) {
 // ============================================================
 // ANTI-RAID
 // ============================================================
-const raidMap = new Map();
-let raidMode  = false;
-let raidTimer = null;
+const joinMap = new Map(); // guildId -> [{ member, time }]
+const raids   = new Map(); // guildId -> { timer, oldLevel, pausedInvites }
 
+const isRaid = guildId => raids.has(guildId);
+
+function armRaidTimer(guild, state) {
+  clearTimeout(state.timer);
+  state.timer = setTimeout(() => stopRaid(guild, 'Walang bagong mass join.'), CONFIG.raid.duration);
+}
+
+async function startRaid(guild, reason) {
+  if (isRaid(guild.id)) return;
+  const state = { timer: null, oldLevel: null, pausedInvites: false };
+  raids.set(guild.id, state);
+  armRaidTimer(guild, state);
+
+  const level = guild.verificationLevel;
+  if (level !== GuildVerificationLevel.VeryHigh) {
+    await guild.setVerificationLevel(GuildVerificationLevel.VeryHigh, 'Anti-Raid lockdown')
+      .then(() => { state.oldLevel = level; }).catch(() => {});
+  }
+  if (!guild.features.includes('INVITES_DISABLED')) {
+    await guild.disableInvites(true)
+      .then(() => { state.pausedInvites = true; }).catch(() => {});
+  }
+
+  await sendLog(guild, secEmbed(
+    `${E.warning} RAID MODE ON — SERVER LOCKDOWN`,
+    [
+      `${E.arrow} **Dahilan:** ${reason}`,
+      `${state.oldLevel !== null ? E.Good : E.WRONG} **Verification level:** ${guild.verificationLevel === GuildVerificationLevel.VeryHigh || state.oldLevel !== null ? 'Highest' : 'Hindi nabago'}`,
+      `${state.pausedInvites ? E.Good : E.WRONG} **Invites:** ${state.pausedInvites ? 'Naka-pause' : 'Hindi nabago'}`,
+      `${E.angry} **Bagong sasali:** ${CONFIG.raid.action.toUpperCase()}`,
+    ].join('\n'),
+    RED
+  ));
+}
+
+async function stopRaid(guild, reason) {
+  const state = raids.get(guild.id);
+  if (!state) return;
+  raids.delete(guild.id);
+  joinMap.delete(guild.id);
+  clearTimeout(state.timer);
+
+  if (state.oldLevel !== null) await guild.setVerificationLevel(state.oldLevel, 'Tapos na ang raid').catch(() => {});
+  if (state.pausedInvites) await guild.disableInvites(false).catch(() => {});
+
+  await sendLog(guild, secEmbed(
+    `${E.Good} Raid Mode OFF`,
+    `${E.arrow} ${reason}\n${E.Good} Tinanggal na ang lockdown.`,
+    GREEN
+  ));
+}
+
+async function removeRaider(member, reason) {
+  const { guild } = member;
+  await member.send({ embeds: [secEmbed(
+    `${E.warning} ${guild.name} — Security`,
+    `${E.arrow} ${reason}\n${E.arrow} Subukan ulit mamaya.`,
+    YELLOW
+  )] }).catch(() => {});
+
+  const ban = CONFIG.raid.action === 'ban';
+  let ok = true;
+  try {
+    if (ban) await guild.members.ban(member.id, { reason: `Anti-Raid: ${reason}`, deleteMessageSeconds: 3600 });
+    else await member.kick(`Anti-Raid: ${reason}`);
+  } catch { ok = false; }
+
+  await sendLog(guild, secEmbed(
+    ok ? `${E.angry} Raider ${ban ? 'Banned' : 'Kicked'}` : `${E.WRONG} Hindi Natanggal ang Raider`,
+    [
+      `${E.arrow} **User:** ${member.user.tag} (\`${member.id}\`)`,
+      `${E.arrow} **Account Age:** <t:${Math.floor(member.user.createdTimestamp / 1000)}:R>`,
+      `${E.warning} **Dahilan:** ${reason}`,
+    ].join('\n'),
+    ok ? YELLOW : RED
+  ));
+  return ok;
+}
+
+// Returns true kung natanggal ang member
 async function handleAntiRaid(member) {
   const { guild } = member;
-  const now = Date.now();
+  if (member.id === OWNER_ID || WHITELIST.includes(member.id)) return false;
 
-  if (!raidMap.has(guild.id)) raidMap.set(guild.id, []);
-  const joins = raidMap.get(guild.id).filter(t => now - t < CONFIG.raid.joinWindow);
-  joins.push(now);
-  raidMap.set(guild.id, joins);
+  const now = Date.now();
+  const joins = (joinMap.get(guild.id) || []).filter(j => now - j.time < CONFIG.raid.joinWindow);
+  joins.push({ member, time: now });
+  joinMap.set(guild.id, joins);
+
+  if (isRaid(guild.id)) {
+    armRaidTimer(guild, raids.get(guild.id));
+    return removeRaider(member, 'Naka-raid mode ang server.');
+  }
 
   if (joins.length >= CONFIG.raid.joinThreshold) {
-    if (!raidMode) {
-      raidMode = true;
-      if (raidTimer) clearTimeout(raidTimer);
-      raidTimer = setTimeout(async () => {
-        raidMode = false;
-        raidMap.delete(guild.id);
-        await sendLog(guild, secEmbed(
-          `${E.Good} Raid Mode Deactivated`,
-          `${E.arrow} Bumalik na sa normal. Walang bagong mass join.`,
-          GREEN
-        ));
-      }, 2 * 60 * 1000);
-
-      await sendLog(guild, secEmbed(
-        `${E.warning} RAID DETECTED — Raid Mode ON`,
-        [
-          `${E.arrow} **Joins:** ${joins.length} in ${CONFIG.raid.joinWindow / 1000}s`,
-          `${E.arrow} **Action:** ${CONFIG.raid.action.toUpperCase()} ng lahat ng bagong sumali`,
-          `${E.warning} Auto-deactivate pagkatapos ng 2 minuto.`,
-        ].join('\n'),
-        RED
-      ));
-    }
-
-    if (!member.user.bot) {
-      try {
-        await member.send(`${E.warning} **${guild.name}** ay nasa raid protection mode. Subukan ulit mamaya.`).catch(() => {});
-        if (CONFIG.raid.action === 'ban') {
-          await guild.members.ban(member.id, { reason: 'Anti-Raid: Mass join detected', deleteMessageSeconds: 0 });
-        } else {
-          await member.kick('Anti-Raid: Mass join detected');
-        }
-        await sendLog(guild, secEmbed(
-          `${E.angry} Raid Member ${CONFIG.raid.action === 'ban' ? 'Banned' : 'Kicked'}`,
-          [
-            `${E.arrow} **User:** ${member.user.tag} (\`${member.id}\`)`,
-            `${E.arrow} **Account Age:** <t:${Math.floor(member.user.createdTimestamp / 1000)}:R>`,
-          ].join('\n'),
-          YELLOW
-        ));
-      } catch {}
-    }
+    joinMap.set(guild.id, []);
+    await startRaid(guild, `${joins.length} joins sa loob ng ${CONFIG.raid.joinWindow / 1000}s`);
+    // Pati ang mga naunang sumali sa parehong wave ay tatanggalin
+    const results = await Promise.all(joins.map(j => removeRaider(j.member, 'Kasama sa mass join.')));
+    return results[results.length - 1];
   }
+
+  const ageDays = (now - member.user.createdTimestamp) / 86400000;
+  if (ageDays < CONFIG.raid.minAccountAgeDays) {
+    return removeRaider(member, `Masyadong bago ang account (kulang sa ${CONFIG.raid.minAccountAgeDays} araw).`);
+  }
+  return false;
 }
 
 // ============================================================
 // ANTI-NUKE
+// Real-time gamit ang audit log events (kailangan: View Audit Log).
+// Kahit Administrator ay HINDI exempt.
 // ============================================================
-const nukeMap    = new Map();
+const nukeMap    = new Map(); // key -> [{ entry, label, score, time }]
 const sanctioned = new Set();
+const deletedChannels = new Map();
+const deletedRoles    = new Map();
+const restoredIds     = new Map(); // lumang category ID -> bago
 
-async function handleAntiNuke(guild, userId, label) {
-  if (userId === guild.ownerId || userId === client.user?.id) return;
-  const member = await guild.members.fetch(userId).catch(() => null);
-  if (!member || isWhitelisted(member)) return;
+const DANGEROUS = [
+  'Administrator', 'ManageGuild', 'ManageRoles', 'ManageChannels',
+  'ManageWebhooks', 'BanMembers', 'KickMembers', 'MentionEveryone',
+].reduce((bits, p) => bits | PermissionFlagsBits[p], 0n);
+
+// score >= maxScore = parusa agad
+const NUKE_RULES = {
+  [AuditLogEvent.ChannelDelete]: ['Channel Delete', 1.5],
+  [AuditLogEvent.ChannelCreate]: ['Channel Create', 1],
+  [AuditLogEvent.ChannelUpdate]: ['Channel Update', 0.5],
+  [AuditLogEvent.ChannelOverwriteUpdate]: ['Channel Permission Update', 0.5],
+  [AuditLogEvent.RoleDelete]:    ['Role Delete', 1.5],
+  [AuditLogEvent.RoleCreate]:    ['Role Create', 1],
+  [AuditLogEvent.RoleUpdate]:    ['Role Update', 0.5],
+  [AuditLogEvent.MemberBanAdd]:  ['Member Ban', 1],
+  [AuditLogEvent.MemberKick]:    ['Member Kick', 1],
+  [AuditLogEvent.MemberPrune]:   ['Member Prune', 3],
+  [AuditLogEvent.WebhookCreate]: ['Webhook Create', 1.5],
+  [AuditLogEvent.WebhookDelete]: ['Webhook Delete', 1],
+  [AuditLogEvent.EmojiDelete]:   ['Emoji Delete', 1],
+  [AuditLogEvent.StickerDelete]: ['Sticker Delete', 1],
+  [AuditLogEvent.GuildUpdate]:   ['Server Settings Update', 1.5],
+  [AuditLogEvent.BotAdd]:        ['Unauthorized Bot Add', 3],
+};
+
+const isTrusted = (guild, id) =>
+  id === guild.ownerId || id === OWNER_ID || id === client.user?.id || WHITELIST.includes(id);
+
+// Kung nagbigay ng delikadong permission, ibalik agad
+async function checkEscalation(guild, entry) {
+  if (entry.action === AuditLogEvent.RoleUpdate) {
+    const change = entry.changes.find(c => c.key === 'permissions');
+    if (!change) return null;
+    const oldBits = BigInt(change.old ?? 0);
+    if (!(BigInt(change.new ?? 0) & ~oldBits & DANGEROUS)) return null;
+    const role = await guild.roles.fetch(entry.targetId).catch(() => null);
+    await role?.setPermissions(oldBits, 'Anti-Nuke: ibinalik ang permissions').catch(() => {});
+    return 'Dangerous Permission Grant';
+  }
+  if (entry.action === AuditLogEvent.MemberRoleUpdate) {
+    const added = entry.changes.find(c => c.key === '$add')?.new ?? [];
+    const bad = added.filter(r => {
+      const role = guild.roles.cache.get(r.id);
+      return role && (role.permissions.bitfield & DANGEROUS);
+    });
+    if (!bad.length) return null;
+    const target = await guild.members.fetch(entry.targetId).catch(() => null);
+    for (const r of bad) await target?.roles.remove(r.id, 'Anti-Nuke: delikadong role').catch(() => {});
+    return 'Dangerous Role Given';
+  }
+  return null;
+}
+
+async function restoreChannel(guild, id) {
+  const ch = deletedChannels.get(id);
+  if (!ch) return false;
+  deletedChannels.delete(id);
+  const made = await guild.channels.create({
+    name: ch.name, type: ch.type,
+    topic: ch.topic ?? undefined, nsfw: ch.nsfw,
+    bitrate: ch.bitrate, userLimit: ch.userLimit,
+    rateLimitPerUser: ch.rateLimitPerUser,
+    parent: restoredIds.get(ch.parentId) ?? (guild.channels.cache.has(ch.parentId) ? ch.parentId : null),
+    permissionOverwrites: [...ch.permissionOverwrites.cache.values()],
+    position: ch.rawPosition,
+    reason: 'Anti-Nuke: restore',
+  });
+  restoredIds.set(id, made.id);
+  // Ibalik sa category ang mga channel na naiwan
+  for (const childId of ch.childIds ?? []) {
+    await guild.channels.cache.get(childId)?.setParent(made.id, { lockPermissions: false }).catch(() => {});
+  }
+  return true;
+}
+
+async function restoreRole(guild, id) {
+  const role = deletedRoles.get(id);
+  if (!role) return false;
+  deletedRoles.delete(id);
+  await guild.roles.create({
+    name: role.name, color: role.color, hoist: role.hoist,
+    mentionable: role.mentionable, permissions: role.permissions,
+    reason: 'Anti-Nuke: restore',
+  });
+  return true;
+}
+
+// Binabawi ang ginawa ng attacker. Returns true kung may nabawi.
+async function revert(guild, entry) {
+  const id = entry.targetId;
+  const reason = 'Anti-Nuke: revert';
+  try {
+    switch (entry.action) {
+      case AuditLogEvent.ChannelDelete: return await restoreChannel(guild, id);
+      case AuditLogEvent.RoleDelete:    return await restoreRole(guild, id);
+      case AuditLogEvent.ChannelCreate: {
+        const ch = await guild.channels.fetch(id);
+        await ch.delete(reason); return true;
+      }
+      case AuditLogEvent.RoleCreate:    await guild.roles.delete(id, reason); return true;
+      case AuditLogEvent.MemberBanAdd:  await guild.members.unban(id, reason); return true;
+      case AuditLogEvent.WebhookCreate: {
+        const hooks = await guild.fetchWebhooks();
+        const hook = hooks.get(id);
+        if (!hook) return false;
+        await hook.delete(reason); return true;
+      }
+      case AuditLogEvent.BotAdd:        await guild.members.kick(id, reason); return true;
+      default: return false;
+    }
+  } catch { return false; }
+}
+
+async function punish(guild, userId, reason) {
+  if (CONFIG.nuke.punishment === 'ban') {
+    try {
+      await guild.members.ban(userId, { reason });
+      return `${E.Good} **Parusa:** BANNED`;
+    } catch {}
+  }
+  const ok = await stripPerms(guild, userId, reason);
+  return ok
+    ? `${E.warning} **Parusa:** Tinanggalan ng roles`
+    : `${E.WRONG} **HINDI NAPARUSAHAN** — itaas ang role ng bot at i-check agad!`;
+}
+
+async function handleAuditEntry(entry, guild) {
+  const userId = entry.executorId;
+  if (!userId || isTrusted(guild, userId)) return;
+
+  const escalation = await checkEscalation(guild, entry);
+  const rule = escalation ? [escalation, CONFIG.nuke.maxScore] : NUKE_RULES[entry.action];
+  if (!rule) return;
+  const [label, score] = rule;
 
   const key = `${guild.id}:${userId}`;
   const now = Date.now();
 
-  if (!nukeMap.has(key)) {
-    nukeMap.set(key, { count: 1, firstAction: now, actions: [label] });
-    setTimeout(() => nukeMap.delete(key), CONFIG.nuke.timeWindow);
+  // Naparusahan na: bawiin agad ang mga humahabol na action
+  if (sanctioned.has(key)) {
+    await sleep(1000);
+    await revert(guild, entry);
     return;
   }
 
-  const entry = nukeMap.get(key);
-  if (now - entry.firstAction > CONFIG.nuke.timeWindow) {
-    nukeMap.set(key, { count: 1, firstAction: now, actions: [label] });
-    return;
+  const list = (nukeMap.get(key) || []).filter(a => now - a.time < CONFIG.nuke.timeWindow);
+  list.push({ entry, label, score, time: now });
+  nukeMap.set(key, list);
+
+  const total = list.reduce((sum, a) => sum + a.score, 0);
+  if (total < CONFIG.nuke.maxScore) return;
+
+  sanctioned.add(key);
+  nukeMap.delete(key);
+  setTimeout(() => sanctioned.delete(key), 60 * 60 * 1000);
+
+  // Parusa muna bago mag-restore para tumigil agad ang attacker
+  const result = await punish(guild, userId, `Anti-Nuke: ${label}`);
+  await sleep(1000);
+
+  // Unahin ang categories para maibalik ang mga channel sa loob
+  const rank = a => deletedChannels.get(a.entry.targetId)?.type === 4 ? 0 : 1;
+  let reverted = 0;
+  for (const a of [...list].sort((x, y) => rank(x) - rank(y))) {
+    if (await revert(guild, a.entry)) reverted++;
   }
 
-  entry.count++;
-  entry.actions.push(label);
-
-  if (entry.count >= CONFIG.nuke.maxActions && !sanctioned.has(key)) {
-    sanctioned.add(key);
-    nukeMap.delete(key);
-
-    await stripPerms(guild, userId, `Anti-Nuke: ${entry.count} destructive actions`);
-
-    await sendLog(guild, secEmbed(
-      `${E.warning} NUKE ATTEMPT DETECTED`,
-      [
-        `${E.angry} **Suspect:** ${member.user.tag} (\`${userId}\`)`,
-        `${E.arrow} **Actions:** ${entry.actions.join(', ')}`,
-        `${E.arrow} **Count:** ${entry.count} in ${CONFIG.nuke.timeWindow / 1000}s`,
-        `${E.WRONG} **Taken:** Roles stripped + Max timeout`,
-        `${E.warning} I-review agad ang user na ito!`,
-      ].join('\n'),
-      RED
-    ).setThumbnail(member.user.displayAvatarURL()));
-
-    setTimeout(() => sanctioned.delete(key), 60 * 60 * 1000);
-  }
+  const embed = secEmbed(
+    `${E.warning} NUKE ATTEMPT BLOCKED`,
+    [
+      `${E.angry} **Suspect:** <@${userId}> (\`${userId}\`)`,
+      `${E.arrow} **Actions:** ${list.map(a => a.label).join(', ').slice(0, 1000)}`,
+      result,
+      `${E.Good} **Nabawi:** ${reverted} sa ${list.length} action`,
+      `${E.warning} I-review agad ang server!`,
+    ].join('\n'),
+    RED
+  );
+  await sendLog(guild, embed);
+  const owner = await guild.fetchOwner().catch(() => null);
+  await owner?.send({ embeds: [embed] }).catch(() => {});
 }
 
-async function checkAuditLog(guild, type, label) {
-  try {
-    await sleep(600);
-    const logs  = await guild.fetchAuditLogs({ type, limit: 1 });
-    const entry = logs.entries.first();
-    if (!entry) return;
-    if (Date.now() - entry.createdTimestamp > 5000) return;
-    const execId = entry.executor?.id;
-    if (!execId || execId === client.user?.id) return;
-    await handleAntiNuke(guild, execId, label);
-  } catch {}
+// I-save ang kopya ng nabura para maibalik (10 minuto)
+function snapshot(map, id, value) {
+  map.set(id, value);
+  setTimeout(() => map.delete(id), 10 * 60 * 1000);
 }
 
 // ============================================================
@@ -403,6 +601,12 @@ async function sendVerifyPanel(channel) {
 
 async function handleVerifyButton(interaction) {
   if (interaction.customId === 'sec_verify') {
+    if (isRaid(interaction.guild.id)) {
+      return interaction.reply({
+        embeds: [secEmbed(`${E.warning} Naka-Lockdown`, `${E.arrow} Pansamantalang sarado ang verification dahil sa raid.`, RED)],
+        flags: MessageFlags.Ephemeral,
+      });
+    }
     if (!VERIFY_ROLE) {
       return interaction.reply({ content: `${E.warning} Walang VERIFY_ROLE_ID sa .env.`, flags: MessageFlags.Ephemeral });
     }
@@ -477,17 +681,15 @@ addCmd('setup-verify', 'Mag-send ng verification panel dito', async i => {
 }, null, PermissionFlagsBits.Administrator);
 
 addCmd('raidmode', 'I-toggle ang raid mode manually', async i => {
-  const action = i.options.getString('action', true);
-  raidMode = action === 'on';
-  if (!raidMode && raidTimer) clearTimeout(raidTimer);
-
-  const embed = secEmbed(
-    raidMode ? `${E.warning} Raid Mode ON` : `${E.Good} Raid Mode OFF`,
-    `${E.arrow} Raid mode ay **${raidMode ? 'naka-on' : 'naka-off'}** na ni ${i.user}.`,
-    raidMode ? RED : GREEN
-  );
-  await sendLog(i.guild, embed);
-  await i.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+  const on = i.options.getString('action', true) === 'on';
+  await i.deferReply({ flags: MessageFlags.Ephemeral });
+  if (on) await startRaid(i.guild, `Manual ni ${i.user}`);
+  else await stopRaid(i.guild, `In-off ni ${i.user}.`);
+  await i.editReply({ embeds: [secEmbed(
+    on ? `${E.warning} Raid Mode ON` : `${E.Good} Raid Mode OFF`,
+    `${E.arrow} Raid mode ay **${on ? 'naka-on' : 'naka-off'}** na.`,
+    on ? RED : GREEN
+  )] });
 }, c => c.addStringOption(o => o.setName('action').setDescription('on o off').setRequired(true)
   .addChoices({ name: 'On', value: 'on' }, { name: 'Off', value: 'off' })),
 PermissionFlagsBits.Administrator);
@@ -497,12 +699,14 @@ addCmd('security-status', 'Tingnan ang security status', async i => {
     .setColor(PURPLE)
     .setTitle(`${E.Good} Security Status`)
     .addFields(
-      { name: `${E.warning} Raid Mode`,   value: raidMode ? '🔴 Active' : '🟢 Inactive', inline: true },
-      { name: `${E.angry} Anti-Spam`,     value: `🟢 Active (${CONFIG.spam.maxMessages} msgs/${CONFIG.spam.timeWindow/1000}s)`, inline: true },
-      { name: `${E.WRONG} Anti-Nuke`,     value: `🟢 Active (${CONFIG.nuke.maxActions} acts/${CONFIG.nuke.timeWindow/1000}s)`, inline: true },
-      { name: `${E.arrow} Anti-Link`,     value: '🟢 Active', inline: true },
-      { name: `${E.Good} Auto-Verify`,    value: VERIFY_ROLE ? '🟢 Configured' : '🔴 Not configured', inline: true },
-      { name: `${E.weed} Monitored`,      value: `${spamMap.size} users`, inline: true },
+      { name: `${E.warning} Raid Mode`, value: isRaid(i.guild.id) ? `${E.angry} LOCKDOWN` : `${E.Good} Normal`, inline: true },
+      { name: `${E.angry} Anti-Raid`,   value: `${E.Good} ${CONFIG.raid.joinThreshold} joins/${CONFIG.raid.joinWindow / 1000}s`, inline: true },
+      { name: `${E.WRONG} Anti-Nuke`,   value: i.guild.members.me?.permissions.has(PermissionFlagsBits.Administrator)
+        ? `${E.Good} Active` : `${E.warning} Kulang ang permission ng bot`, inline: true },
+      { name: `${E.angry} Anti-Spam`,   value: `${E.Good} ${CONFIG.spam.maxMessages} msgs/${CONFIG.spam.timeWindow / 1000}s`, inline: true },
+      { name: `${E.arrow} Anti-Link`,   value: `${E.Good} Active`, inline: true },
+      { name: `${E.Good} Auto-Verify`,  value: VERIFY_ROLE ? `${E.Good} Configured` : `${E.WRONG} Not configured`, inline: true },
+      { name: `${E.weed} Monitored`,    value: `${E.arrow} ${spamMap.size} users`, inline: true },
     )
     .setTimestamp();
   await i.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
@@ -534,7 +738,7 @@ client.once(Events.ClientReady, async c => {
     await c.application.commands.set([...commands.values()].map(cmd => cmd.data.toJSON()));
     console.log(`[SECURITY BOT] ${commands.size} commands registered.`);
   } catch (err) { console.error('[CMD ERROR]', err.message); }
-  c.user.setPresence({ status: 'online', activities: [{ name: '🛡️ Protecting the server', type: 3 }] });
+  c.user.setPresence({ status: 'online', activities: [{ name: '⛉ Protecting the server', type: 3 }] });
 });
 
 client.on(Events.MessageCreate, async message => {
@@ -545,7 +749,7 @@ client.on(Events.MessageCreate, async message => {
 
 client.on(Events.GuildMemberAdd, async member => {
   if (member.user.bot) return;
-  await handleAntiRaid(member);
+  if (await handleAntiRaid(member)) return;
   await sendLog(member.guild, secEmbed(
     `${E.Good} Member Joined`,
     [
@@ -569,12 +773,13 @@ client.on(Events.GuildMemberRemove, async member => {
 });
 
 // Anti-Nuke watchers
-client.on(Events.ChannelDelete,   ch   => ch.guild  && checkAuditLog(ch.guild,   AuditLogEvent.ChannelDelete,  'Channel Delete'));
-client.on(Events.ChannelCreate,   ch   => ch.guild  && checkAuditLog(ch.guild,   AuditLogEvent.ChannelCreate,  'Channel Create'));
-client.on(Events.GuildRoleDelete, role =>              checkAuditLog(role.guild,  AuditLogEvent.RoleDelete,     'Role Delete'));
-client.on(Events.GuildRoleCreate, role =>              checkAuditLog(role.guild,  AuditLogEvent.RoleCreate,     'Role Create'));
-client.on(Events.GuildBanAdd,     ban  =>              checkAuditLog(ban.guild,   AuditLogEvent.MemberBanAdd,   'Member Ban'));
-client.on(Events.WebhooksUpdate,  ch   => ch.guild  && checkAuditLog(ch.guild,   AuditLogEvent.WebhookCreate,  'Webhook Create'));
+client.on(Events.GuildAuditLogEntryCreate, (entry, guild) => handleAuditEntry(entry, guild));
+client.on(Events.ChannelDelete, ch => {
+  if (!ch.guild) return;
+  const childIds = ch.guild.channels.cache.filter(c => c.parentId === ch.id).map(c => c.id);
+  snapshot(deletedChannels, ch.id, Object.assign(ch, { childIds }));
+});
+client.on(Events.GuildRoleDelete, role => snapshot(deletedRoles, role.id, role));
 
 client.on(Events.InteractionCreate, async interaction => {
   if (!interaction.inCachedGuild()) return;
