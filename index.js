@@ -1326,4 +1326,10 @@ client.on(Events.ChannelDelete, ch => {
   const childIds = ch.guild.channels.cache.filter(c => c.parentId === ch.id).map(c => c.id);
   snapshot(deletedChannels, ch.id, Object.assign(ch, { childIds }));
 });
-client.on(Events.GuildRoleDe... (2 KB left)
+client.on(Events.GuildRoleDelete, role => {
+  snapshot(deletedRoles, role.id, role);
+});
+
+client.login(TOKEN).catch(err => {
+  console.error('[LOGIN ERROR]', err);
+});
