@@ -871,127 +871,371 @@ async function grantVerify({ guildId, userId }, oauthUser = null) {
 // ============================================================
 const esc = t => String(t).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 
-function page(title, body) {
+function page(title, body, options = {}) {
+  const { showAvatar = false, avatarUrl = '', username = '' } = options;
   const banner = WEB_BANNER || (fs.existsSync(GIF) ? '/banner.gif' : '');
   const image  = banner || IMAGE_URL || (fs.existsSync(LOGO) ? '/logo.png' : '');
+
   return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${esc(title)}</title>
-${TS_SITE ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>' : ''}
-<style>
-  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
-  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-  :root {
-    --red:    #e61e2d;
-    --red2:   #c4101f;
-    --bg:     #0a0a0b;
-    --card:   #111114;
-    --border: #1f1f24;
-    --muted:  #71717a;
-    --text:   #fafafa;
-  }
-  body {
-    min-height: 100vh;
-    display: grid;
-    place-items: center;
-    padding: 20px 16px;
-    font-family: 'Inter', system-ui, sans-serif;
-    color: var(--text);
-    background: var(--bg);
-    background-image: radial-gradient(ellipse 80% 50% at 50% -10%, rgba(230,30,45,.18) 0%, transparent 70%);
-  }
-  main {
-    width: 100%;
-    max-width: 440px;
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 20px;
-    overflow: hidden;
-    text-align: center;
-    animation: fadeUp .45s cubic-bezier(.22,.68,0,1.2) both;
-    box-shadow: 0 0 0 1px rgba(255,255,255,.04), 0 24px 64px rgba(0,0,0,.55);
-  }
-  .banner-wrap { position: relative; overflow: hidden; }
-  img.banner   { width: 100%; display: block; max-height: 200px; object-fit: cover; }
-  .banner-fade {
-    position: absolute; inset: auto 0 0 0; height: 60%;
-    background: linear-gradient(to bottom, transparent, var(--card));
-  }
-  img.logo {
-    width: 120px; height: 120px; border-radius: 50%;
-    display: block; margin: 28px auto 0;
-    border: 3px solid var(--border);
-    object-fit: cover;
-  }
-  section { padding: 28px 28px 32px; }
-  .badge {
-    display: inline-flex; align-items: center; gap: 6px;
-    font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
-    color: var(--red); background: rgba(230,30,45,.12);
-    border: 1px solid rgba(230,30,45,.25);
-    padding: 4px 10px; border-radius: 999px; margin-bottom: 14px;
-  }
-  .badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--red); animation: pulse 1.6s infinite; }
-  img.avatar {
-    width: 72px; height: 72px; border-radius: 50%;
-    border: 3px solid var(--red);
-    margin: 0 auto 14px;
-    display: block;
-    box-shadow: 0 0 0 4px rgba(230,30,45,.15);
-  }
-  h1 { font-size: 22px; font-weight: 700; margin-bottom: 6px; letter-spacing: -.3px; }
-  p  { color: var(--muted); line-height: 1.6; margin-bottom: 22px; font-size: 14px; }
-  p b { color: var(--text); }
-  .divider { height: 1px; background: var(--border); margin: 0 0 22px; }
-  .check-label {
-    display: flex; align-items: flex-start; gap: 10px;
-    text-align: left; margin-bottom: 20px; cursor: pointer;
-    font-size: 13px; color: var(--muted); line-height: 1.5;
-  }
-  .check-label input[type=checkbox] {
-    appearance: none; -webkit-appearance: none;
-    width: 18px; height: 18px; min-width: 18px; border-radius: 5px;
-    border: 2px solid var(--border); background: transparent;
-    cursor: pointer; margin-top: 1px; transition: all .2s;
-    position: relative;
-  }
-  .check-label input[type=checkbox]:checked { background: var(--red); border-color: var(--red); }
-  .check-label input[type=checkbox]:checked::after {
-    content: '';
-    position: absolute; left: 4px; top: 1px;
-    width: 6px; height: 10px;
-    border: 2px solid #fff; border-top: none; border-left: none;
-    transform: rotate(45deg);
-  }
-  .cf-turnstile { display: flex; justify-content: center; margin-bottom: 20px; }
-  button {
-    width: 100%; padding: 14px;
-    border: none; border-radius: 12px;
-    background: var(--red);
-    color: #fff; font-size: 15px; font-weight: 700;
-    cursor: pointer; letter-spacing: -.1px;
-    transition: background .18s, transform .12s, box-shadow .18s;
-    box-shadow: 0 4px 20px rgba(230,30,45,.35);
-  }
-  button:hover  { background: var(--red2); box-shadow: 0 6px 28px rgba(230,30,45,.45); }
-  button:active { transform: scale(.98); }
-  .note { margin-top: 18px; font-size: 12px; color: #3f3f46; }
-  @keyframes fadeUp {
-    from { opacity: 0; transform: translateY(28px) scale(.97); }
-    to   { opacity: 1; transform: translateY(0)    scale(1);   }
-  }
-  @keyframes pulse {
-    0%, 100% { opacity: 1; }
-    50%       { opacity: .35; }
-  }
-</style></head><body><main>
-${banner
-  ? `<div class="banner-wrap"><img class="banner" src="${esc(banner)}" alt=""><div class="banner-fade"></div></div>`
-  : image
-    ? `<img class="logo" src="${esc(image)}" alt="">`
-    : ''}
-<section>${body}</section></main></body></html>`;
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <title>${esc(title)}</title>
+  ${TS_SITE ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>' : ''}
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --red:        #e61e2d;
+      --red-glow:   rgba(230, 30, 45, 0.45);
+      --red-soft:   rgba(230, 30, 45, 0.12);
+      --bg:         #070708;
+      --card:       #0f0f12;
+      --card-border:#1c1c22;
+      --muted:      #71717a;
+      --text:       #fafafa;
+      --success:    #22c55e;
+    }
+
+    html, body {
+      height: 100%;
+    }
+
+    body {
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 24px 16px;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      color: var(--text);
+      background: var(--bg);
+      background-image:
+        radial-gradient(ellipse 90% 60% at 50% -20%, rgba(230, 30, 45, 0.22) 0%, transparent 65%),
+        radial-gradient(ellipse 50% 40% at 80% 100%, rgba(230, 30, 45, 0.06) 0%, transparent 50%);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    main {
+      width: 100%;
+      max-width: 420px;
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: 24px;
+      overflow: hidden;
+      text-align: center;
+      position: relative;
+      box-shadow:
+        0 0 0 1px rgba(255, 255, 255, 0.03),
+        0 25px 50px -12px rgba(0, 0, 0, 0.7),
+        0 0 80px -20px var(--red-glow);
+      animation: fadeUp 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+
+    /* subtle top highlight line */
+    main::before {
+      content: '';
+      position: absolute;
+      top: 0;
+      left: 20%;
+      right: 20%;
+      height: 1px;
+      background: linear-gradient(90deg, transparent, rgba(230, 30, 45, 0.5), transparent);
+      z-index: 2;
+    }
+
+    .banner-wrap {
+      position: relative;
+      overflow: hidden;
+      height: 140px;
+    }
+
+    img.banner {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .banner-fade {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(to bottom, transparent 30%, var(--card) 100%);
+    }
+
+    .logo-wrap {
+      padding-top: 36px;
+    }
+
+    img.logo {
+      width: 88px;
+      height: 88px;
+      border-radius: 22px;
+      display: block;
+      margin: 0 auto;
+      border: 2px solid var(--card-border);
+      object-fit: cover;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+    }
+
+    section {
+      padding: 28px 28px 32px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.07em;
+      text-transform: uppercase;
+      color: var(--red);
+      background: var(--red-soft);
+      border: 1px solid rgba(230, 30, 45, 0.25);
+      padding: 5px 12px;
+      border-radius: 999px;
+      margin-bottom: 18px;
+    }
+
+    .badge::before {
+      content: '';
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--red);
+      box-shadow: 0 0 8px var(--red);
+      animation: pulse 1.8s ease-in-out infinite;
+    }
+
+    img.avatar {
+      width: 76px;
+      height: 76px;
+      border-radius: 50%;
+      border: 3px solid var(--red);
+      margin: 0 auto 16px;
+      display: block;
+      box-shadow:
+        0 0 0 5px rgba(230, 30, 45, 0.15),
+        0 8px 20px rgba(0, 0, 0, 0.35);
+      object-fit: cover;
+    }
+
+    h1 {
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.4px;
+      margin-bottom: 8px;
+      line-height: 1.25;
+    }
+
+    .subtitle {
+      color: var(--muted);
+      font-size: 14px;
+      line-height: 1.6;
+      margin-bottom: 24px;
+    }
+
+    .subtitle b {
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    .divider {
+      height: 1px;
+      background: linear-gradient(90deg, transparent, var(--card-border), transparent);
+      margin: 0 0 24px;
+    }
+
+    .check-label {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      text-align: left;
+      margin-bottom: 22px;
+      cursor: pointer;
+      font-size: 13.5px;
+      color: var(--muted);
+      line-height: 1.5;
+      user-select: none;
+      transition: color 0.15s;
+    }
+
+    .check-label:hover {
+      color: #a1a1aa;
+    }
+
+    .check-label input[type="checkbox"] {
+      appearance: none;
+      -webkit-appearance: none;
+      width: 20px;
+      height: 20px;
+      min-width: 20px;
+      border-radius: 6px;
+      border: 2px solid #2a2a32;
+      background: #16161a;
+      cursor: pointer;
+      margin-top: 1px;
+      transition: all 0.2s ease;
+      position: relative;
+    }
+
+    .check-label input[type="checkbox"]:hover {
+      border-color: #3f3f46;
+    }
+
+    .check-label input[type="checkbox"]:checked {
+      background: var(--red);
+      border-color: var(--red);
+      box-shadow: 0 0 12px rgba(230, 30, 45, 0.4);
+    }
+
+    .check-label input[type="checkbox"]:checked::after {
+      content: '';
+      position: absolute;
+      left: 5px;
+      top: 2px;
+      width: 6px;
+      height: 11px;
+      border: 2px solid #fff;
+      border-top: none;
+      border-left: none;
+      transform: rotate(45deg);
+    }
+
+    .cf-turnstile {
+      display: flex;
+      justify-content: center;
+      margin-bottom: 22px;
+    }
+
+    button[type="submit"], .action-btn {
+      width: 100%;
+      padding: 15px 20px;
+      border: none;
+      border-radius: 14px;
+      background: linear-gradient(180deg, #f02a3a 0%, #c4101f 100%);
+      color: #fff;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+      letter-spacing: -0.1px;
+      transition: all 0.2s ease;
+      box-shadow:
+        0 4px 16px rgba(230, 30, 45, 0.4),
+        inset 0 1px 0 rgba(255, 255, 255, 0.15);
+      position: relative;
+      overflow: hidden;
+    }
+
+    button[type="submit"]::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(180deg, rgba(255,255,255,0.12) 0%, transparent 50%);
+      pointer-events: none;
+    }
+
+    button[type="submit"]:hover {
+      transform: translateY(-1px);
+      box-shadow:
+        0 6px 24px rgba(230, 30, 45, 0.5),
+        inset 0 1px 0 rgba(255, 255, 255, 0.2);
+    }
+
+    button[type="submit"]:active {
+      transform: translateY(0) scale(0.985);
+    }
+
+    .note {
+      margin-top: 20px;
+      font-size: 12px;
+      color: #3f3f46;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+
+    .note::before {
+      content: '🔒';
+      font-size: 11px;
+    }
+
+    /* Success / Error states */
+    .status-icon {
+      width: 64px;
+      height: 64px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      margin: 0 auto 18px;
+      font-size: 28px;
+    }
+
+    .status-icon.success {
+      background: rgba(34, 197, 94, 0.12);
+      border: 1px solid rgba(34, 197, 94, 0.3);
+      color: var(--success);
+      box-shadow: 0 0 30px rgba(34, 197, 94, 0.15);
+    }
+
+    .status-icon.error {
+      background: var(--red-soft);
+      border: 1px solid rgba(230, 30, 45, 0.3);
+      color: var(--red);
+      box-shadow: 0 0 30px rgba(230, 30, 45, 0.15);
+    }
+
+    .status-icon.info {
+      background: rgba(59, 130, 246, 0.1);
+      border: 1px solid rgba(59, 130, 246, 0.25);
+      color: #3b82f6;
+    }
+
+    @keyframes fadeUp {
+      from {
+        opacity: 0;
+        transform: translateY(24px) scale(0.97);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+      }
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50%      { opacity: 0.4; transform: scale(0.85); }
+    }
+
+    /* Mobile tweaks */
+    @media (max-width: 420px) {
+      body { padding: 16px 12px; }
+      section { padding: 24px 22px 28px; }
+      h1 { font-size: 20px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    ${banner
+      ? `<div class="banner-wrap">
+           <img class="banner" src="${esc(banner)}" alt="">
+           <div class="banner-fade"></div>
+         </div>`
+      : image
+        ? `<div class="logo-wrap"><img class="logo" src="${esc(image)}" alt=""></div>`
+        : ''}
+    <section>
+      ${body}
+    </section>
+  </main>
+</body>
+</html>`;
 }
 
 function send(res, status, html) {
@@ -999,16 +1243,28 @@ function send(res, status, html) {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store',
     'Referrer-Policy': 'no-referrer',
+    'X-Content-Type-Options': 'nosniff',
   });
   res.end(html);
 }
 
-const msgPage = (title, text) => page(title, `
-  <div class="badge">⛉ HTRB Security Made By @ HTRB3511</div>
-  <h1>${esc(title)}</h1>
-  <p>${esc(text)}</p>
-`);
-const expiredR = res => send(res, 400, msgPage('❌ Invalid or Expired Link', 'Go back to Discord and click Verify Now again.'));
+const msgPage = (title, text, type = 'info') => {
+  const icons = {
+    success: '✔',
+    error:   '✕',
+    info:    '🛡',
+  };
+  const iconClass = type === 'success' ? 'success' : type === 'error' ? 'error' : 'info';
+
+  return page(title, `
+    <div class="badge">HTRB Security</div>
+    <div class="status-icon ${iconClass}">${icons[type] || '🛡'}</div>
+    <h1>${esc(title)}</h1>
+    <p class="subtitle">${esc(text)}</p>
+  `);
+};
+
+const expiredR = res => send(res, 400, msgPage('Invalid or Expired Link', 'Go back to Discord and click Verify Now again.', 'error'));
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
@@ -1063,13 +1319,13 @@ async function handleOAuthCallback(url, res) {
       }),
     });
   } catch {
-    return send(res, 500, msgPage('❌ Error', 'Could not reach Discord. Try again.'));
+    return send(res, 500, msgPage('Error', 'Could not reach Discord. Try again.', 'error'));
   }
 
   const tokenData = await tokenRes.json();
   if (!tokenData.access_token) {
     console.error('[OAUTH] No access_token in response:', JSON.stringify(tokenData));
-    return send(res, 400, msgPage('❌ OAuth Error', 'Discord did not return a token. Try again from Discord.'));
+    return send(res, 400, msgPage('OAuth Error', 'Discord did not return a token. Try again from Discord.', 'error'));
   }
 
   let discordUser = null;
@@ -1086,6 +1342,7 @@ async function handleOAuthCallback(url, res) {
     console.error('[OAUTH] Failed to fetch user:', err.message);
   }
 
+  // Revoke token after use
   fetch('https://discord.com/api/oauth2/token/revoke', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -1098,13 +1355,14 @@ async function handleOAuthCallback(url, res) {
 
   if (discordUser?.id !== stateData.userId) {
     console.warn('[OAUTH] Account mismatch for user', stateData.userId);
-    return send(res, 403, msgPage('❌ Not Verified', 'Please log in with the same Discord account you used to click Verify Now.'));
+    return send(res, 403, msgPage('Not Verified', 'Please log in with the same Discord account you used to click Verify Now.', 'error'));
   }
 
   const result = await grantVerify(stateData, discordUser);
   return send(res, result.ok ? 200 : 403, msgPage(
-    result.ok ? '✔ Verified!' : '❌ Not Verified',
-    result.message
+    result.ok ? 'Verified!' : 'Not Verified',
+    result.message,
+    result.ok ? 'success' : 'error'
   ));
 }
 
@@ -1121,7 +1379,7 @@ async function handleWeb(req, res) {
   }
 
   if (url.pathname === '/') {
-    return send(res, 200, msgPage('🛡️ HTRB 24/7 Security', 'The verification site is online.'));
+    return send(res, 200, msgPage('HTRB 24/7 Security', 'The verification site is online and ready.', 'info'));
   }
 
   if (url.pathname === '/oauth/callback') {
@@ -1129,9 +1387,10 @@ async function handleWeb(req, res) {
   }
 
   if (url.pathname !== '/verify') {
-    return send(res, 404, msgPage('404', 'This page does not exist.'));
+    return send(res, 404, msgPage('404', 'This page does not exist.', 'error'));
   }
 
+  // GET /verify
   if (req.method === 'GET') {
     const token = url.searchParams.get('token');
     const data  = readToken(token);
@@ -1142,34 +1401,38 @@ async function handleWeb(req, res) {
     if (!member) return expiredR(res);
 
     return send(res, 200, page('Verification', `
-  <div class="badge">⛉ HTRB Security Made By @ HTRB3511</div>
-  <img class="avatar" src="${esc(member.user.displayAvatarURL({ extension: 'png', size: 128 }))}" alt="">
-  <h1>Hey, ${esc(member.user.username)}!</h1>
-  <p>Complete verification to access <b>${esc(guild.name)}</b>.<br>It only takes a second!</p>
-  <div class="divider"></div>
-  <form method="post" action="/verify">
-    <input type="hidden" name="token" value="${esc(token)}">
-    <label class="check-label">
-      <input type="checkbox" name="agree" required>
-      <span>I have read and agree to the server rules and Discord's Terms of Service.</span>
-    </label>
-    ${TS_SITE ? `<div class="cf-turnstile" data-sitekey="${esc(TS_SITE)}" data-theme="dark"></div>` : ''}
-    <button type="submit">✔ Verify Me</button>
-  </form>
-  <p class="note">This link is for you only — do not share it.</p>
-`));
+      <div class="badge">HTRB Security</div>
+      <img class="avatar" src="${esc(member.user.displayAvatarURL({ extension: 'png', size: 128 }))}" alt="">
+      <h1>Hey, ${esc(member.user.username)}!</h1>
+      <p class="subtitle">Complete verification to access <b>${esc(guild.name)}</b>.<br>It only takes a few seconds.</p>
+      <div class="divider"></div>
+      <form method="post" action="/verify">
+        <input type="hidden" name="token" value="${esc(token)}">
+        <label class="check-label">
+          <input type="checkbox" name="agree" required>
+          <span>I have read and agree to the server rules and Discord's Terms of Service.</span>
+        </label>
+        ${TS_SITE ? `<div class="cf-turnstile" data-sitekey="${esc(TS_SITE)}" data-theme="dark"></div>` : ''}
+        <button type="submit">✔  Verify Me</button>
+      </form>
+      <p class="note">This link is personal — do not share it</p>
+    `));
   }
 
+  // POST /verify
   if (req.method === 'POST') {
     const form = await readBody(req);
     const data = readToken(form.get('token'));
     if (!data) return expiredR(res);
+
     if (!form.get('agree') || !(await passedCaptcha(form.get('cf-turnstile-response')))) {
-      return send(res, 400, msgPage('❌ Not Finished', 'Please check the box and complete the CAPTCHA first.'));
+      return send(res, 400, msgPage('Not Finished', 'Please check the box and complete the CAPTCHA first.', 'error'));
     }
+
     if (OAUTH_CLIENT_ID && OAUTH_CLIENT_SECRET) {
       const blocker = verifyBlocker(data.guildId);
-      if (blocker) return send(res, 403, msgPage('❌ Not Verified', blocker));
+      if (blocker) return send(res, 403, msgPage('Not Verified', blocker, 'error'));
+
       const params = new URLSearchParams({
         client_id:     OAUTH_CLIENT_ID,
         redirect_uri:  `${PUBLIC_URL}/oauth/callback`,
@@ -1180,24 +1443,25 @@ async function handleWeb(req, res) {
       res.writeHead(303, { Location: `https://discord.com/oauth2/authorize?${params}`, 'Cache-Control': 'no-store' });
       return res.end();
     }
+
     const result = await grantVerify(data, null);
     return send(res, result.ok ? 200 : 403, msgPage(
-      result.ok ? '✔ Success!' : '❌ Not Verified',
-      result.message
+      result.ok ? 'Success!' : 'Not Verified',
+      result.message,
+      result.ok ? 'success' : 'error'
     ));
   }
 
-  send(res, 405, msgPage('405', 'Method not allowed.'));
+  send(res, 405, msgPage('405', 'Method not allowed.', 'error'));
 }
 
 const web = http.createServer((req, res) =>
   handleWeb(req, res).catch(err => {
     console.error('[WEB ERROR]', err.message);
-    if (!res.headersSent) send(res, 500, msgPage('❌ Something Went Wrong', 'Please try again later.'));
+    if (!res.headersSent) send(res, 500, msgPage('Something Went Wrong', 'Please try again later.', 'error'));
   })
 );
 web.listen(PORT, () => console.log(`[WEB] Port ${PORT} | ${PUBLIC_URL || 'NO DOMAIN YET'}`));
-
 // ============================================================
 // SLASH COMMANDS
 // ============================================================
