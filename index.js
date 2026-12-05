@@ -25,7 +25,7 @@ const PORT       = process.env.PORT || 3000;
 const PUBLIC_URL = (process.env.PUBLIC_URL
   || (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : '')).replace(/\/+$/, '');
 const IMAGE_URL  = process.env.VERIFY_IMAGE_URL;          // optional: sariling image/GIF link
-const BANNER     = path.join(__dirname, 'banner.png');    // gagamitin kung walang VERIFY_IMAGE_URL
+const LOGO       = path.join(__dirname, 'logo.png');      // default na logo ng panel at website
 const TS_SITE    = process.env.TURNSTILE_SITE_KEY;        // optional: Cloudflare Turnstile CAPTCHA
 const TS_SECRET  = process.env.TURNSTILE_SECRET_KEY;
 
@@ -120,6 +120,7 @@ const RED    = 0xef4444;
 const YELLOW = 0xf59e0b;
 const PURPLE = 0x9333ea;
 const BLUE   = 0x3b82f6;
+const BRAND  = 0xe61e2d;
 
 function secEmbed(title, desc, color = PURPLE) {
   return new EmbedBuilder()
@@ -660,31 +661,29 @@ function withEmoji(button, name, fallback) {
   return button.setEmoji(loadedEmojis.has(name) ? E[name] : fallback);
 }
 
-async function sendVerifyPanel(channel) {
+// image: optional na file na in-attach sa /setup-verify
+async function sendVerifyPanel(channel, image) {
+  const role = VERIFY_ROLE ? `<@&${VERIFY_ROLE}>` : '**Verify**';
   const embed = new EmbedBuilder()
-    .setColor(PURPLE)
-    .setTitle(`${E.Good} Server Verification ${E.Good}`)
-    .setDescription([
-      `${E.arrow} **Click \`Verify Me\` below.**`,
-      `${E.arrow} **Open the link and finish verifying on the website.**`,
-      `${E.arrow} **You'll get server access right after. Ganun lang kadali!**`,
-      '',
-      `${E.warning} By verifying, you agree to the server rules.`,
-      `${E.angry} Bawal ang bots, raiders, and spammers.`,
-      `${E.weed} Enjoy your stay sa **${channel.guild.name}**!`,
-    ].join('\n'))
-    .setTimestamp();
+    .setColor(BRAND)
+    .setTitle(`${E.Good} Verification`)
+    .setDescription(`${E.arrow} Click the button to get the ${role} role. Tara na!`);
 
+  // Naka-upload kasama ng message ang image para hindi mag-expire
   const files = [];
-  if (IMAGE_URL) embed.setImage(IMAGE_URL);
-  else if (fs.existsSync(BANNER)) {
-    files.push(BANNER);
-    embed.setImage('attachment://banner.png');
+  if (image) {
+    const name = `panel.${image.contentType.split('/')[1].split(/[+;]/)[0]}`;
+    files.push({ attachment: image.url, name });
+    embed.setImage(`attachment://${name}`);
+  } else if (IMAGE_URL) {
+    embed.setImage(IMAGE_URL);
+  } else if (fs.existsSync(LOGO)) {
+    files.push({ attachment: LOGO, name: 'logo.png' });
+    embed.setImage('attachment://logo.png');
   }
 
   const row = new ActionRowBuilder().addComponents(
-    withEmoji(new ButtonBuilder().setCustomId('sec_verify').setLabel('Verify Me').setStyle(ButtonStyle.Success), 'Good', '✅'),
-    withEmoji(new ButtonBuilder().setCustomId('sec_rules').setLabel('View Rules').setStyle(ButtonStyle.Secondary), 'warning', '📋')
+    withEmoji(new ButtonBuilder().setCustomId('sec_verify').setLabel('Verify').setStyle(ButtonStyle.Success), 'Good', '✅')
   );
 
   await channel.send({ embeds: [embed], components: [row], files });
@@ -769,7 +768,7 @@ async function grantVerify({ guildId, userId }) {
 const esc = t => String(t).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 
 function page(title, body) {
-  const image = IMAGE_URL || (fs.existsSync(BANNER) ? '/banner.png' : '');
+  const image = IMAGE_URL || (fs.existsSync(LOGO) ? '/logo.png' : '');
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -777,21 +776,20 @@ function page(title, body) {
 ${TS_SITE ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>' : ''}
 <style>
 *{box-sizing:border-box;margin:0}
-body{min-height:100vh;display:grid;place-items:center;padding:16px;font-family:system-ui,sans-serif;color:#f5f3ff;
- background:radial-gradient(circle at top,#3b0764,#0b0613 65%)}
-main{width:100%;max-width:420px;background:#171022;border:1px solid #9333ea66;border-radius:18px;overflow:hidden;
- text-align:center;box-shadow:0 0 60px #9333ea55;animation:up .5s ease}
-img.banner{width:100%;display:block}
+body{min-height:100vh;display:grid;place-items:center;padding:16px;font-family:system-ui,sans-serif;color:#fff;
+ background:#000}
+main{width:100%;max-width:420px;background:#000;border:1px solid #26262b;border-top:4px solid #e61e2d;border-radius:18px;overflow:hidden;
+ text-align:center;animation:up .5s ease}
+img.banner{width:220px;max-width:70%;display:block;margin:24px auto 0}
 section{padding:24px}
-img.avatar{width:80px;height:80px;border-radius:50%;border:3px solid #9333ea;animation:glow 2s infinite}
+img.avatar{width:80px;height:80px;border-radius:50%;border:3px solid #e61e2d}
 h1{font-size:22px;margin:14px 0 8px}
-p{color:#c4b5d9;line-height:1.5;margin-bottom:16px}
+p{color:#a1a1aa;line-height:1.5;margin-bottom:16px}
 label{display:flex;gap:10px;justify-content:center;margin-bottom:16px;cursor:pointer}
-button{width:100%;padding:14px;border:0;border-radius:10px;background:#9333ea;color:#fff;font-size:16px;font-weight:700;cursor:pointer}
-button:hover{background:#a855f7}
+button{width:100%;padding:14px;border:0;border-radius:10px;background:#e61e2d;color:#fff;font-size:16px;font-weight:700;cursor:pointer}
+button:hover{background:#c4101f}
 .cf-turnstile{display:flex;justify-content:center;margin-bottom:16px}
 @keyframes up{from{opacity:0;transform:translateY(20px)}}
-@keyframes glow{50%{box-shadow:0 0 24px #a855f7}}
 </style></head><body><main>
 ${image ? `<img class="banner" src="${esc(image)}" alt="">` : ''}
 <section>${body}</section></main></body></html>`;
@@ -830,11 +828,11 @@ async function passedCaptcha(response) {
 async function handleWeb(req, res) {
   const url = new URL(req.url, 'http://localhost');
 
-  if (url.pathname === '/banner.png' && fs.existsSync(BANNER)) {
+  if (url.pathname === '/logo.png' && fs.existsSync(LOGO)) {
     res.writeHead(200, { 'Content-Type': 'image/png' });
-    return fs.createReadStream(BANNER).pipe(res);
+    return fs.createReadStream(LOGO).pipe(res);
   }
-  if (url.pathname === '/') return send(res, 200, message('🛡️ Security Bot', 'The verification site is online. Gising kami!'));
+  if (url.pathname === '/') return send(res, 200, message('🛡️ HTRB 24/7 Security', 'The verification site is online. Gising kami!'));
   if (url.pathname !== '/verify') return send(res, 404, message('404', 'There is no page here, wala po.'));
 
   if (req.method === 'GET') {
@@ -892,10 +890,17 @@ function addCmd(name, desc, run, build, perm) {
 }
 
 addCmd('setup-verify', 'Send the verification panel here', async i => {
+  const image = i.options.getAttachment('image');
+  const reply = (title, desc, color) => i.editReply({ embeds: [secEmbed(title, desc, color)] });
   await i.deferReply({ flags: MessageFlags.Ephemeral });
-  await sendVerifyPanel(i.channel);
-  await i.editReply({ embeds: [secEmbed(`${E.Good} Done Na`, `${E.arrow} The verify panel has been sent.`, GREEN)] });
-}, null, PermissionFlagsBits.Administrator);
+
+  if (image && !/^image\/(png|jpe?g|gif|webp)/.test(image.contentType || '')) {
+    return reply(`${E.WRONG} Invalid File`, `${E.arrow} PNG, JPG, GIF, or WEBP lang po.`, RED);
+  }
+  await sendVerifyPanel(i.channel, image);
+  await reply(`${E.Good} Done Na`, `${E.arrow} The verify panel has been sent.`, GREEN);
+}, c => c.addAttachmentOption(o => o.setName('image').setDescription('Optional image or GIF for the panel')),
+PermissionFlagsBits.Administrator);
 
 addCmd('raidmode', 'Toggle raid mode manually', async i => {
   const on = i.options.getString('action', true) === 'on';
