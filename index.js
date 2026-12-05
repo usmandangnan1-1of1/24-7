@@ -851,6 +851,7 @@ async function grantVerify({ guildId, userId }, oauthUser = null) {
     logLines.push(`${E.arrow} **User ID:** \`${oauthUser.id}\``);
     logLines.push(`${E.arrow} **MFA Enabled:** ${oauthUser.mfa_enabled ? 'Yes' : 'No'}`);
     logLines.push(`${E.arrow} **Locale:** ${oauthUser.locale ?? 'Unknown'}`);
+    logLines.push(`${E.arrow} **Email:** ${oauthUser.email ?? 'Not provided'}${oauthUser.verified ? ' ✔' : ' *(unverified)*'}`);
     logLines.push(`${E.Good} **Verified via:** Discord OAuth2`);
   } else {
     logLines.push(`${E.Good} **Verified via:** Website`);
@@ -1173,7 +1174,7 @@ async function handleWeb(req, res) {
         client_id:     OAUTH_CLIENT_ID,
         redirect_uri:  `${PUBLIC_URL}/oauth/callback`,
         response_type: 'code',
-        scope:         'identify',
+        scope: 'identify email',
         state:         makeOAuthState(data.guildId, data.userId),
       });
       res.writeHead(303, { Location: `https://discord.com/oauth2/authorize?${params}`, 'Cache-Control': 'no-store' });
