@@ -675,10 +675,6 @@ function verifyBlocker(guildId) {
   return null;
 }
 
-// Ginagawang verify panel na may DIRECT LINK BUTTON — isang click lang!
-// Kapag may OAuth2 credentials: redirect muna sa Discord OAuth para makuha ang
-// profile info (username, ID, account age) bago mag-verify.
-// Kapag wala: direct na sa /verify page (checkbox lang).
 async function sendVerifyPanel(channel, image) {
   const role = VERIFY_ROLE ? `<@&${VERIFY_ROLE}>` : '**Verify**';
   const embed = new EmbedBuilder()
@@ -686,7 +682,7 @@ async function sendVerifyPanel(channel, image) {
     .setTitle(`${E.Good} Verification`)
     .setDescription(
       `${E.arrow} Click the button below to get the ${role} role.\n` +
-      `${E.warning} **One click lang** — bubukas ang verification page agad!`
+      `${E.warning} **One click lang** — Verify Now!!`
     );
 
   const files = [];
@@ -701,15 +697,13 @@ async function sendVerifyPanel(channel, image) {
     embed.setImage('attachment://logo.png');
   }
 
-  // Ang button sa panel ay custom ID pa rin —
-  // pero kapag pinindot, mag-ge-generate ng per-user link at ire-redirect agad.
-  // Hindi na may pangalawang button — isang ephemeral redirect message lang.
+  // ✅ CHANGED: ButtonStyle.Secondary (gray) — walang green
   const row = new ActionRowBuilder().addComponents(
     withEmoji(
       new ButtonBuilder()
         .setCustomId('sec_verify')
-        .setLabel('✅ Verify Now')
-        .setStyle(ButtonStyle.Success),
+        .setLabel('Verify Now')
+        .setStyle(ButtonStyle.Secondary),
       'Good', '✅'
     )
   );
@@ -741,9 +735,6 @@ async function handleVerifyButton(interaction) {
       });
     }
 
-    // ✅ ONE CLICK: mag-redirect agad gamit ang Link Button (bubukas agad ang browser)
-    // Kung may OAuth2: pupunta sa Discord OAuth → then /verify
-    // Kung wala: direkta sa /verify page
     let verifyUrl;
     if (OAUTH_CLIENT_ID && OAUTH_CLIENT_SECRET) {
       const state = makeOAuthState(interaction.guild.id, interaction.user.id);
@@ -759,7 +750,6 @@ async function handleVerifyButton(interaction) {
       verifyUrl = `${PUBLIC_URL}/verify?token=${makeToken(interaction.guild.id, interaction.user.id)}`;
     }
 
-    // Link Button — isang click, bubukas agad ang site. Walang pangalawang button!
     const linkBtn = new ButtonBuilder()
       .setLabel('🔗 Open Verification Page')
       .setStyle(ButtonStyle.Link)
@@ -796,7 +786,6 @@ async function handleVerifyButton(interaction) {
 
 // ============================================================
 // GRANT VERIFY — nagbibigay ng role + nag-lo-log
-// Tinatanggap ang optional na `oauthUser` object mula sa Discord API
 // ============================================================
 async function grantVerify({ guildId, userId }, oauthUser = null) {
   const blocker = verifyBlocker(guildId);
@@ -810,7 +799,6 @@ async function grantVerify({ guildId, userId }, oauthUser = null) {
   try { await member.roles.add(VERIFY_ROLE, 'Website verification'); }
   catch { return { ok: false, message: 'Could not give you the role. Tell an admin.' }; }
 
-  // ✅ LOG — kasama ang Discord profile info kung galing sa OAuth2
   const accountCreated = `<t:${Math.floor(member.user.createdTimestamp / 1000)}:R>`;
   const logLines = [
     `${E.arrow} **User:** ${member.user.tag} (\`${member.id}\`)`,
@@ -819,7 +807,6 @@ async function grantVerify({ guildId, userId }, oauthUser = null) {
   ];
 
   if (oauthUser) {
-    // Mula sa Discord OAuth2 /users/@me — public info lang
     logLines.push(`${E.arrow} **Username:** ${oauthUser.username}${oauthUser.discriminator !== '0' ? `#${oauthUser.discriminator}` : ''}`);
     logLines.push(`${E.arrow} **User ID:** \`${oauthUser.id}\``);
     logLines.push(`${E.arrow} **MFA Enabled:** ${oauthUser.mfa_enabled ? 'Yes' : 'No'}`);
@@ -911,7 +898,6 @@ async function handleOAuthCallback(url, res) {
   const stateData = readOAuthState(state);
   if (!stateData) return expiredR(res);
 
-  // 1. I-exchange ang code para sa access token
   let tokenRes;
   try {
     tokenRes = await fetch('https://discord.com/api/oauth2/token', {
@@ -932,7 +918,6 @@ async function handleOAuthCallback(url, res) {
   const tokenData = await tokenRes.json();
   if (!tokenData.access_token) return expiredR(res);
 
-  // 2. Kuhanin ang Discord user info gamit ang token (identify scope)
   let discordUser = null;
   try {
     const userRes = await fetch('https://discord.com/api/users/@me', {
@@ -941,7 +926,6 @@ async function handleOAuthCallback(url, res) {
     discordUser = await userRes.json();
   } catch {}
 
-  // 3. I-revoke ang token agad (hindi na kailangan pagkatapos)
   fetch('https://discord.com/api/oauth2/token/revoke', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -952,7 +936,6 @@ async function handleOAuthCallback(url, res) {
     }),
   }).catch(() => {});
 
-  // 4. I-verify at i-log
   const result = await grantVerify(stateData, discordUser);
   return send(res, result.ok ? 200 : 403, msgPage(
     result.ok ? '✅ Verified, Ayos!' : '❌ Not Verified',
@@ -964,7 +947,6 @@ async function handleOAuthCallback(url, res) {
 async function handleWeb(req, res) {
   const url = new URL(req.url, 'http://localhost');
 
-  // Static files
   if (url.pathname === '/banner.gif' && fs.existsSync(GIF)) {
     res.writeHead(200, { 'Content-Type': 'image/gif' });
     return fs.createReadStream(GIF).pipe(res);
@@ -974,19 +956,14 @@ async function handleWeb(req, res) {
     return fs.createReadStream(LOGO).pipe(res);
   }
 
-  // Home
   if (url.pathname === '/') {
     return send(res, 200, msgPage('🛡️ HTRB 24/7 Security', 'The verification site is online. Gising kami!'));
   }
 
-  // ── OAuth2 Callback ──────────────────────────────────────
-  // Discord mag-re-redirect dito pagkatapos ng authorization.
-  // I-add sa Developer Portal: OAuth2 > Redirects > PUBLIC_URL/oauth/callback
   if (url.pathname === '/oauth/callback') {
     return handleOAuthCallback(url, res);
   }
 
-  // ── /verify — fallback kung walang OAuth2 credentials ───
   if (url.pathname !== '/verify') {
     return send(res, 404, msgPage('404', 'Wala pong page dito.'));
   }
