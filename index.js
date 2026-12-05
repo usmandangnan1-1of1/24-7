@@ -17,7 +17,7 @@ const TOKEN          = process.env.DISCORD_TOKEN;
 const LOG_CHANNEL    = process.env.LOG_CHANNEL_ID;
 const VERIFY_ROLE    = process.env.VERIFY_ROLE_ID;
 const OWNER_ID       = process.env.OWNER_ID;
-const WHITELIST      = (process.env.WHITELIST_IDS || '').split(',').map(x => x.trim()).filter(Boolean);
+
 
 // Verification website
 const PORT           = process.env.PORT || 3000;
@@ -30,12 +30,12 @@ const WEB_BANNER     = process.env.WEB_BANNER_URL;
 const TS_SITE        = process.env.TURNSTILE_SITE_KEY;
 const TS_SECRET      = process.env.TURNSTILE_SECRET_KEY;
 
-// Discord OAuth2 — para sa logs (username, ID, account age lang)
-// Sa Discord Developer Portal: OAuth2 > Redirects > add: PUBLIC_URL/oauth/callback
+// Discord OAuth2 — confirms who is verifying (username, ID and account info for logs)
+// In the Discord Developer Portal: OAuth2 > Redirects > add: PUBLIC_URL/oauth/callback
 const OAUTH_CLIENT_ID     = process.env.DISCORD_CLIENT_ID;    // Application ID
 const OAUTH_CLIENT_SECRET = process.env.DISCORD_CLIENT_SECRET;
 
-if (!TOKEN) { console.error('[ERROR] Walang DISCORD_TOKEN sa .env'); process.exit(1); }
+if (!TOKEN) { console.error('[ERROR] DISCORD_TOKEN is missing in .env'); process.exit(1); }
 
 // ============================================================
 // APPLICATION EMOJIS
@@ -58,15 +58,15 @@ for (const [name, id] of Object.entries(EMOJI_IDS)) {
 async function loadEmojis(app) {
   let list = null;
   try { list = await app.emojis.fetch(); }
-  catch (err) { console.warn('[EMOJIS] Hindi ma-fetch ang app emojis:', err.message); }
+  catch (err) { console.warn('[EMOJIS] Could not fetch app emojis:', err.message); }
 
   for (const [name, id] of Object.entries(EMOJI_IDS)) {
     const found = list?.get(id) || list?.find(e => e.name === name)
       || app.client.emojis.cache.get(id);
-    if (!found) { console.warn(`[EMOJIS] Hindi mahanap: ${name}`); continue; }
+    if (!found) { console.warn(`[EMOJIS] Not found: ${name}`); continue; }
     E[name] = found.toString();
     loadedEmojis.add(name);
-    if (!found.animated) console.warn(`[EMOJIS] Static (hindi gagalaw): ${name}`);
+    if (!found.animated) console.warn(`[EMOJIS] Static (will not animate): ${name}`);
   }
 }
 
@@ -93,7 +93,6 @@ const CONFIG = {
   },
   allowedDomains: [
     'discord.com',
-    'discord.gg',
     'tenor.com',
     'giphy.com',
     'imgur.com',
@@ -212,7 +211,7 @@ async function handleAntiSpam(message) {
     );
 
     message.channel.send({
-      content: `${message.author} ${E.warning} No spamming, please! You got a **${CONFIG.spam.muteDuration / 60000}-minute** timeout. Chill muna!`,
+      content: `${message.author} ${E.warning} No spamming, please! You got a **${CONFIG.spam.muteDuration / 60000}-minute** timeout.`,
     }).then(m => setTimeout(() => m.delete().catch(() => {}), 5000)).catch(() => {});
 
     await sendLog(message.guild, secEmbed(
@@ -238,12 +237,25 @@ const raids   = new Map();
 
 const isRaid = guildId => raids.has(guildId);
 
+// Lockdown changes are saved to disk so they can still be undone after a restart
+let savedRaids = {};
+try { savedRaids = JSON.parse(fs.readFileSync(RAID_FILE, 'utf8')); }
+catch (err) { if (err.code !== 'ENOENT') console.error('[RAID] Could not read saved state:', err.message); }
+
+function saveRaids() {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(`${RAID_FILE}.tmp`, JSON.stringify(savedRaids));
+    fs.renameSync(`${RAID_FILE}.tmp`, RAID_FILE);
+  } catch (err) { console.error('[RAID] Could not save state:', err.message); }
+}
+
 const LOCK_PERMS = [
   'SendMessages', 'SendMessagesInThreads', 'CreatePublicThreads',
   'CreatePrivateThreads', 'AddReactions', 'CreateInstantInvite',
 ];
 
-async function lockServer(guild, state) {
+async function lockServer(guild, data) {
   const mask = LOCK_PERMS.reduce((bits, p) => bits | PermissionFlagsBits[p], 0n);
   let failed = 0;
 
@@ -255,7 +267,8 @@ async function lockServer(guild, state) {
     if (removed) {
       try {
         await role.setPermissions(role.permissions.bitfield & ~mask, 'Anti-Raid lockdown');
-        state.undo.push(() => role.setPermissions(role.permissions.bitfield | removed, 'Raid is over'));
+        data.roles.push({ roleId, bits: String(removed) });
+        saveRaids();
       } catch { failed++; }
     }
 
@@ -263,37 +276,57 @@ async function lockServer(guild, state) {
       const ow = ch.permissionOverwrites?.cache.get(roleId);
       const allowed = LOCK_PERMS.filter(p => ow?.allow.has(PermissionFlagsBits[p], false));
       if (!allowed.length) continue;
-      const set = value => Object.fromEntries(allowed.map(p => [p, value]));
       try {
-        await ch.permissionOverwrites.edit(roleId, set(null), { reason: 'Anti-Raid lockdown' });
-        state.undo.push(() => ch.permissionOverwrites.edit(roleId, set(true), { reason: 'Raid is over' }));
+        await ch.permissionOverwrites.edit(roleId, Object.fromEntries(allowed.map(p => [p, null])), { reason: 'Anti-Raid lockdown' });
+        data.channels.push({ channelId: ch.id, roleId, allowed });
+        saveRaids();
       } catch { failed++; }
     }
   }
   return failed;
 }
 
+async function unlockServer(guild, data) {
+  for (const { roleId, bits } of data.roles) {
+    const role = await guild.roles.fetch(roleId).catch(() => null);
+    await role?.setPermissions(role.permissions.bitfield | BigInt(bits), 'Raid is over').catch(() => {});
+  }
+  for (const { channelId, roleId, allowed } of data.channels) {
+    await guild.channels.cache.get(channelId)?.permissionOverwrites
+      .edit(roleId, Object.fromEntries(allowed.map(p => [p, true])), { reason: 'Raid is over' }).catch(() => {});
+  }
+  if (data.oldLevel !== null) await guild.setVerificationLevel(data.oldLevel, 'Raid is over').catch(() => {});
+  if (data.pausedInvites) await guild.disableInvites(false).catch(() => {});
+}
+
 function armRaidTimer(guild, state) {
   clearTimeout(state.timer);
-  state.timer = setTimeout(() => stopRaid(guild, 'No new mass joins. Safe na!'), CONFIG.raid.duration);
+  state.timer = setTimeout(() => stopRaid(guild, 'No new mass joins. The server is safe.'), CONFIG.raid.duration);
 }
 
 async function startRaid(guild, reason) {
   if (isRaid(guild.id)) return;
-  const state = { timer: null, oldLevel: null, pausedInvites: false, undo: [], locking: null };
+  const data = { oldLevel: null, pausedInvites: false, roles: [], channels: [] };
+  const state = { timer: null, data, locking: null };
   raids.set(guild.id, state);
+  savedRaids[guild.id] = data;
+  saveRaids();
   armRaidTimer(guild, state);
-  state.locking = lockServer(guild, state).catch(() => 1);
 
-  const level = guild.verificationLevel;
-  if (level !== GuildVerificationLevel.VeryHigh) {
-    await guild.setVerificationLevel(GuildVerificationLevel.VeryHigh, 'Anti-Raid lockdown')
-      .then(() => { state.oldLevel = level; }).catch(() => {});
-  }
-  if (!guild.features.includes('INVITES_DISABLED')) {
-    await guild.disableInvites(true)
-      .then(() => { state.pausedInvites = true; }).catch(() => {});
-  }
+  // Everything stopRaid has to wait for before it can undo the lockdown
+  state.locking = (async () => {
+    const lock = lockServer(guild, data).catch(() => 1);
+    const level = guild.verificationLevel;
+    if (level !== GuildVerificationLevel.VeryHigh) {
+      await guild.setVerificationLevel(GuildVerificationLevel.VeryHigh, 'Anti-Raid lockdown')
+        .then(() => { data.oldLevel = level; saveRaids(); }).catch(() => {});
+    }
+    if (!guild.features.includes('INVITES_DISABLED')) {
+      await guild.disableInvites(true)
+        .then(() => { data.pausedInvites = true; saveRaids(); }).catch(() => {});
+    }
+    return lock;
+  })();
 
   const failed = await state.locking;
 
@@ -301,8 +334,8 @@ async function startRaid(guild, reason) {
     `${E.warning} RAID MODE ON — SERVER LOCKDOWN`,
     [
       `${E.arrow} **Reason:** ${reason}`,
-      `${state.oldLevel !== null ? E.Good : E.WRONG} **Verification level:** ${guild.verificationLevel === GuildVerificationLevel.VeryHigh || state.oldLevel !== null ? 'Highest' : 'Not changed'}`,
-      `${state.pausedInvites ? E.Good : E.WRONG} **Invites:** ${state.pausedInvites ? 'Paused' : 'Not changed'}`,
+      `${data.oldLevel !== null ? E.Good : E.WRONG} **Verification level:** ${guild.verificationLevel === GuildVerificationLevel.VeryHigh || data.oldLevel !== null ? 'Highest' : 'Not changed'}`,
+      `${data.pausedInvites ? E.Good : E.WRONG} **Invites:** ${data.pausedInvites ? 'Paused' : 'Not changed'}`,
       `${failed ? E.WRONG : E.Good} **Channels:** ${failed ? `${failed} could not be locked (check permissions)` : 'Locked'}`,
       `${E.angry} **New joins:** ${CONFIG.raid.action.toUpperCase()}`,
     ].join('\n'),
@@ -318,23 +351,36 @@ async function stopRaid(guild, reason) {
   clearTimeout(state.timer);
 
   await state.locking;
-  for (const undo of state.undo) await undo().catch(() => {});
-
-  if (state.oldLevel !== null) await guild.setVerificationLevel(state.oldLevel, 'Raid is over').catch(() => {});
-  if (state.pausedInvites) await guild.disableInvites(false).catch(() => {});
+  await unlockServer(guild, state.data);
+  if (savedRaids[guild.id] === state.data) {
+    delete savedRaids[guild.id];
+    saveRaids();
+  }
 
   await sendLog(guild, secEmbed(
     `${E.Good} Raid Mode OFF`,
-    `${E.arrow} ${reason}\n${E.Good} Lockdown lifted. Balik na sa normal!`,
+    `${E.arrow} ${reason}\n${E.Good} Lockdown lifted. Everything is back to normal.`,
     GREEN
   ));
+}
+
+// After a restart, keep the lockdown active and let the raid timer lift it
+function resumeRaids() {
+  for (const [guildId, data] of Object.entries(savedRaids)) {
+    const guild = client.guilds.cache.get(guildId);
+    if (!guild) continue;
+    const state = { timer: null, data, locking: Promise.resolve(0) };
+    raids.set(guildId, state);
+    armRaidTimer(guild, state);
+    console.log(`[RAID] Resumed lockdown for ${guild.name}`);
+  }
 }
 
 async function removeRaider(member, reason) {
   const { guild } = member;
   await member.send({ embeds: [secEmbed(
     `${E.warning} ${guild.name} — Security`,
-    `${E.arrow} ${reason}\n${E.arrow} Please try again later. Pasensya na!`,
+    `${E.arrow} ${reason}\n${E.arrow} Please try again later. Sorry!`,
     YELLOW
   )] }).catch(() => {});
 
@@ -359,7 +405,7 @@ async function removeRaider(member, reason) {
 
 async function handleAntiRaid(member) {
   const { guild } = member;
-  if (member.id === OWNER_ID || WHITELIST.includes(member.id)) return false;
+  if (member.id === OWNER_ID) return false;
 
   const now = Date.now();
   const joins = (joinMap.get(guild.id) || []).filter(j => now - j.time < CONFIG.raid.joinWindow);
@@ -419,7 +465,12 @@ const NUKE_RULES = {
 };
 
 const isTrusted = (guild, id) =>
-  id === guild.ownerId || id === OWNER_ID || id === client.user?.id || WHITELIST.includes(id);
+  id === guild.ownerId || id === OWNER_ID || id === client.user?.id;
+
+const SHOP_BOT_ACTIONS = [
+  AuditLogEvent.ChannelCreate, AuditLogEvent.ChannelDelete, AuditLogEvent.ChannelUpdate,
+  AuditLogEvent.ChannelOverwriteCreate, AuditLogEvent.ChannelOverwriteUpdate, AuditLogEvent.ChannelOverwriteDelete,
+];
 
 async function checkEscalation(guild, entry) {
   if (entry.action === AuditLogEvent.RoleUpdate) {
@@ -507,18 +558,19 @@ async function punish(guild, userId, reason) {
   if (CONFIG.nuke.punishment === 'ban') {
     try {
       await guild.members.ban(userId, { reason });
-      return `${E.Good} **Punishment:** BANNED. Paalam!`;
+      return `${E.Good} **Punishment:** BANNED`;
     } catch {}
   }
   const ok = await stripPerms(guild, userId, reason);
   return ok
     ? `${E.warning} **Punishment:** Roles removed`
-    : `${E.WRONG} **NOT PUNISHED** — move the bot role higher and check agad!`;
+    : `${E.WRONG} **NOT PUNISHED** — move the bot role higher and check right away!`;
 }
 
 async function handleAuditEntry(entry, guild) {
   const userId = entry.executorId;
   if (!userId || isTrusted(guild, userId)) return;
+  if (userId === SHOP_BOT_ID && SHOP_BOT_ACTIONS.includes(entry.action)) return;
 
   const escalation = await checkEscalation(guild, entry);
   const rule = escalation ? [escalation, CONFIG.nuke.maxScore] : NUKE_RULES[entry.action];
@@ -561,7 +613,7 @@ async function handleAuditEntry(entry, guild) {
       `${E.arrow} **Actions:** ${list.map(a => a.label).join(', ').slice(0, 1000)}`,
       result,
       `${E.Good} **Restored:** ${reverted} of ${list.length} actions`,
-      `${E.warning} Review the server agad!`,
+      `${E.warning} Review the server right away!`,
     ].join('\n'),
     RED
   );
@@ -578,7 +630,9 @@ function snapshot(map, id, value) {
 // ============================================================
 // ANTI-LINK
 // ============================================================
-const URL_REGEX = /https?:\/\/[^\s]+|discord\.gg\/[^\s]+|www\.[^\s]+/gi;
+const URL_REGEX = /https?:\/\/[^\s]+|(?:discord\.gg|discord(?:app)?\.com\/invite)\/[^\s]+|www\.[^\s]+/gi;
+// Server invites are always blocked, even though discord.com is an allowed domain
+const INVITE_REGEX = /discord\.gg\/|discord(?:app)?\.com\/+invite\//i;
 
 async function handleAntiLink(message) {
   if (!message.guild || message.author.bot) return;
@@ -588,12 +642,13 @@ async function handleAntiLink(message) {
   if (!matches) return;
 
   const blocked = matches.some(url => {
+    if (INVITE_REGEX.test(url)) return true;
     try {
       const host = new URL(url.startsWith('http') ? url : `https://${url}`)
         .hostname.replace(/^www\./, '');
       return !CONFIG.allowedDomains.some(d => host === d || host.endsWith(`.${d}`));
     } catch {
-      return url.toLowerCase().includes('discord.gg/');
+      return false;
     }
   });
 
@@ -602,7 +657,7 @@ async function handleAntiLink(message) {
   await message.delete().catch(() => {});
 
   message.channel.send({
-    content: `${message.author} ${E.WRONG} Links are not allowed here, bawal po!`,
+    content: `${message.author} ${E.WRONG} Links are not allowed here.`,
   }).then(m => setTimeout(() => m.delete().catch(() => {}), 5000)).catch(() => {});
 
   await timeoutUser(message.member, 2 * 60 * 1000, 'Anti-Link: Sent a blocked link');
@@ -620,7 +675,7 @@ async function handleAntiLink(message) {
 }
 
 // ============================================================
-// VERIFY TOKEN (para sa one-click redirect)
+// VERIFY TOKEN (signed link to the verification page)
 // ============================================================
 const LINK_TTL = 10 * 60 * 1000;
 const SIGN_KEY = crypto.createHash('sha256').update(`verify:${TOKEN}`).digest();
@@ -643,7 +698,7 @@ function readToken(token) {
 }
 
 // ============================================================
-// OAUTH2 STATE TOKENS (para i-match ang callback sa guild+user)
+// OAUTH2 STATE TOKENS (matches the callback to a guild + user)
 // ============================================================
 const oauthStates = new Map(); // state -> { guildId, userId, expires }
 
@@ -682,7 +737,7 @@ async function sendVerifyPanel(channel, image) {
     .setTitle(`${E.Good} Verification`)
     .setDescription(
       `${E.arrow} Click the button below to get the ${role} role.\n` +
-      `${E.warning} **One click lang** — Verify Now!!`
+      `${E.warning} Press **Verify Now** to start.`
     );
 
   const files = [];
@@ -697,7 +752,6 @@ async function sendVerifyPanel(channel, image) {
     embed.setImage('attachment://logo.png');
   }
 
-  // ✅ CHANGED: ButtonStyle.Secondary (gray) — walang green
   const row = new ActionRowBuilder().addComponents(
     withEmoji(
       new ButtonBuilder()
@@ -705,6 +759,13 @@ async function sendVerifyPanel(channel, image) {
         .setLabel('Verify Now')
         .setStyle(ButtonStyle.Secondary),
       'Good', '✅'
+    ),
+    withEmoji(
+      new ButtonBuilder()
+        .setCustomId('sec_rules')
+        .setLabel('Rules')
+        .setStyle(ButtonStyle.Secondary),
+      'warning', '📜'
     )
   );
 
@@ -723,7 +784,7 @@ async function handleVerifyButton(interaction) {
 
     if (interaction.member.roles.cache.has(VERIFY_ROLE)) {
       return interaction.reply({
-        embeds: [secEmbed(`${E.Good} Already Verified`, `${E.arrow} You're all set na!`, GREEN)],
+        embeds: [secEmbed(`${E.Good} Already Verified`, `${E.arrow} You're all set!`, GREEN)],
         flags: MessageFlags.Ephemeral,
       });
     }
@@ -735,20 +796,7 @@ async function handleVerifyButton(interaction) {
       });
     }
 
-    let verifyUrl;
-    if (OAUTH_CLIENT_ID && OAUTH_CLIENT_SECRET) {
-      const state = makeOAuthState(interaction.guild.id, interaction.user.id);
-      const params = new URLSearchParams({
-        client_id:     OAUTH_CLIENT_ID,
-        redirect_uri:  `${PUBLIC_URL}/oauth/callback`,
-        response_type: 'code',
-        scope:         'identify',
-        state,
-      });
-      verifyUrl = `https://discord.com/oauth2/authorize?${params}`;
-    } else {
-      verifyUrl = `${PUBLIC_URL}/verify?token=${makeToken(interaction.guild.id, interaction.user.id)}`;
-    }
+    const verifyUrl = `${PUBLIC_URL}/verify?token=${makeToken(interaction.guild.id, interaction.user.id)}`;
 
     const linkBtn = new ButtonBuilder()
       .setLabel('✅ Verify Now')
@@ -756,7 +804,7 @@ async function handleVerifyButton(interaction) {
       .setURL(verifyUrl);
 
     return interaction.reply({
-      content: `> ${E.arrow} Click the button to open the verification page. Para sa'yo lang ito!`,
+      content: `> ${E.arrow} Click the button to open the verification page. This link is only for you.`,
       components: [new ActionRowBuilder().addComponents(linkBtn)],
       flags: MessageFlags.Ephemeral,
     });
@@ -781,13 +829,13 @@ async function handleVerifyButton(interaction) {
 }
 
 // ============================================================
-// GRANT VERIFY — nagbibigay ng role + nag-lo-log
+// GRANT VERIFY — gives the role and logs it
 // ============================================================
 async function grantVerify({ guildId, userId }, oauthUser = null) {
   const blocker = verifyBlocker(guildId);
   if (blocker) return { ok: false, message: blocker };
 
-  // Fetch the guild — hindi lang cache, fetch din para sigurado
+  // Use the cache first, then fetch
   let guild = client.guilds.cache.get(guildId);
   if (!guild) {
     guild = await client.guilds.fetch(guildId).catch(() => null);
@@ -795,7 +843,7 @@ async function grantVerify({ guildId, userId }, oauthUser = null) {
   if (!guild) return { ok: false, message: 'Server not found. Contact an admin.' };
 
   const member = await guild.members.fetch(userId).catch(() => null);
-  if (!member) return { ok: false, message: 'You are no longer in the server. Join ulit!' };
+  if (!member) return { ok: false, message: 'You are no longer in the server. Please join again.' };
   if (member.roles.cache.has(VERIFY_ROLE)) return { ok: true, message: 'You are already verified!' };
 
   try { await member.roles.add(VERIFY_ROLE, 'Website verification'); }
@@ -818,7 +866,7 @@ async function grantVerify({ guildId, userId }, oauthUser = null) {
     logLines.push(`${E.arrow} **Locale:** ${oauthUser.locale ?? 'Unknown'}`);
     logLines.push(`${E.Good} **Verified via:** Discord OAuth2`);
   } else {
-    logLines.push(`${E.Good} **Verified via:** Website (checkbox)`);
+    logLines.push(`${E.Good} **Verified via:** Website`);
   }
 
   await sendLog(guild, secEmbed(
@@ -827,7 +875,7 @@ async function grantVerify({ guildId, userId }, oauthUser = null) {
     GREEN
   ).setThumbnail(member.user.displayAvatarURL()));
 
-  return { ok: true, message: 'You are verified! Balik ka na sa Discord. 🎉' };
+  return { ok: true, message: 'You are verified! You can go back to Discord. 🎉' };
 }
 
 // ============================================================
@@ -996,7 +1044,7 @@ const msgPage = (title, text) => page(title, `
   <h1>${esc(title)}</h1>
   <p>${esc(text)}</p>
 `);
-const expiredR = res => send(res, 400, msgPage('❌ Invalid or Expired Link', 'Go back to Discord and click Verify Now ulit.'));
+const expiredR = res => send(res, 400, msgPage('❌ Invalid or Expired Link', 'Go back to Discord and click Verify Now again.'));
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
@@ -1010,7 +1058,7 @@ function readBody(req) {
     req.on('end', () => resolve(new URLSearchParams(body)));
     req.on('error', err => reject(err));
     req.on('close', () => {
-      // Kapag destroyed bago mag-end, resolve with empty para hindi mag-hang
+      // If destroyed before 'end', resolve with empty data so the request doesn't hang
       if (!body && req.destroyed) resolve(new URLSearchParams());
     });
   });
@@ -1088,9 +1136,15 @@ async function handleOAuthCallback(url, res) {
     }),
   }).catch(() => {});
 
+  // Only the person who clicked Verify may complete this link
+  if (discordUser?.id !== stateData.userId) {
+    console.warn('[OAUTH] Account mismatch for user', stateData.userId);
+    return send(res, 403, msgPage('❌ Not Verified', 'Please log in with the same Discord account you used to click Verify Now.'));
+  }
+
   const result = await grantVerify(stateData, discordUser);
   return send(res, result.ok ? 200 : 403, msgPage(
-    result.ok ? '✔ Verified, Ayos!' : '❌ Not Verified',
+    result.ok ? '✔ Verified!' : '❌ Not Verified',
     result.message
   ));
 }
@@ -1109,7 +1163,7 @@ async function handleWeb(req, res) {
   }
 
   if (url.pathname === '/') {
-    return send(res, 200, msgPage('🛡️ HTRB 24/7 Security', 'The verification site is online. Gising kami!'));
+    return send(res, 200, msgPage('🛡️ HTRB 24/7 Security', 'The verification site is online.'));
   }
 
   if (url.pathname === '/oauth/callback') {
@@ -1117,7 +1171,7 @@ async function handleWeb(req, res) {
   }
 
   if (url.pathname !== '/verify') {
-    return send(res, 404, msgPage('404', 'Wala pong page dito.'));
+    return send(res, 404, msgPage('404', 'This page does not exist.'));
   }
 
   if (req.method === 'GET') {
@@ -1153,16 +1207,30 @@ async function handleWeb(req, res) {
     const data = readToken(form.get('token'));
     if (!data) return expiredR(res);
     if (!form.get('agree') || !(await passedCaptcha(form.get('cf-turnstile-response')))) {
-      return send(res, 400, msgPage('❌ Not Finished', 'Check the box and complete the CAPTCHA muna.'));
+      return send(res, 400, msgPage('❌ Not Finished', 'Please check the box and complete the CAPTCHA first.'));
+    }
+    // With OAuth2 set up, confirm the Discord account after the checkbox and CAPTCHA
+    if (OAUTH_CLIENT_ID && OAUTH_CLIENT_SECRET) {
+      const blocker = verifyBlocker(data.guildId);
+      if (blocker) return send(res, 403, msgPage('❌ Not Verified', blocker));
+      const params = new URLSearchParams({
+        client_id:     OAUTH_CLIENT_ID,
+        redirect_uri:  `${PUBLIC_URL}/oauth/callback`,
+        response_type: 'code',
+        scope:         'identify',
+        state:         makeOAuthState(data.guildId, data.userId),
+      });
+      res.writeHead(303, { Location: `https://discord.com/oauth2/authorize?${params}`, 'Cache-Control': 'no-store' });
+      return res.end();
     }
     const result = await grantVerify(data, null);
     return send(res, result.ok ? 200 : 403, msgPage(
-      result.ok ? '✔ Success, Ayos!' : '❌ Not Verified',
+      result.ok ? '✔ Success!' : '❌ Not Verified',
       result.message
     ));
   }
 
-  send(res, 405, msgPage('405', 'Not allowed, bawal.'));
+  send(res, 405, msgPage('405', 'Method not allowed.'));
 }
 
 const web = http.createServer((req, res) =>
@@ -1171,7 +1239,7 @@ const web = http.createServer((req, res) =>
     if (!res.headersSent) send(res, 500, msgPage('❌ Something Went Wrong', 'Please try again later.'));
   })
 );
-web.listen(PORT, () => console.log(`[WEB] Port ${PORT} | ${PUBLIC_URL || 'WALA PANG DOMAIN'}`));
+web.listen(PORT, () => console.log(`[WEB] Port ${PORT} | ${PUBLIC_URL || 'NO DOMAIN YET'}`));
 
 // ============================================================
 // SLASH COMMANDS
@@ -1194,10 +1262,10 @@ addCmd('setup-verify', 'Send the verification panel here', async i => {
   await i.deferReply({ flags: MessageFlags.Ephemeral });
 
   if (image && !/^image\/(png|jpe?g|gif|webp)/.test(image.contentType || '')) {
-    return reply(`${E.WRONG} Invalid File`, `${E.arrow} PNG, JPG, GIF, or WEBP lang po.`, RED);
+    return reply(`${E.WRONG} Invalid File`, `${E.arrow} Only PNG, JPG, GIF or WEBP is allowed.`, RED);
   }
   await sendVerifyPanel(i.channel, image);
-  await reply(`${E.Good} Done Na`, `${E.arrow} Verify panel sent! One click na lang para ma-verify.`, GREEN);
+  await reply(`${E.Good} Done`, `${E.arrow} Verify panel sent!`, GREEN);
 }, c => c.addAttachmentOption(o => o.setName('image').setDescription('Optional image or GIF for the panel')),
 PermissionFlagsBits.Administrator);
 
@@ -1241,7 +1309,7 @@ addCmd('unmute', 'Remove a user\'s timeout', async i => {
   if (!member) return i.reply({ content: `${E.WRONG} User not found.`, flags: MessageFlags.Ephemeral });
   await member.timeout(null, `Manual unmute by ${i.user.tag}`);
   await i.reply({
-    embeds: [secEmbed(`${E.Good} Unmuted`, `${E.arrow} ${user} has been unmuted. Pwede na ulit mag-chat!`, GREEN)],
+    embeds: [secEmbed(`${E.Good} Unmuted`, `${E.arrow} ${user} has been unmuted and can chat again.`, GREEN)],
     flags: MessageFlags.Ephemeral,
   });
 }, c => c.addUserOption(o => o.setName('user').setDescription('User to unmute').setRequired(true)),
@@ -1253,6 +1321,7 @@ PermissionFlagsBits.ModerateMembers);
 client.once(Events.ClientReady, async c => {
   console.log(`[SECURITY BOT] Online: ${c.user.tag}`);
   await loadEmojis(c.application);
+  resumeRaids();
   try {
     await c.application.commands.set([...commands.values()].map(cmd => cmd.data.toJSON()));
     console.log(`[SECURITY BOT] ${commands.size} commands registered.`);
@@ -1320,7 +1389,7 @@ client.on(Events.InteractionCreate, async interaction => {
   }
 
   if (interaction.isButton() && ['sec_verify', 'sec_rules'].includes(interaction.customId)) {
-    await handleVerifyButton(interaction);
+    await handleVerifyButton(interaction).catch(err => console.error('[BUTTON ERROR]', err.message));
   }
 });
 
