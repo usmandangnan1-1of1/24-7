@@ -848,22 +848,141 @@ function page(title, body) {
 <title>${esc(title)}</title>
 ${TS_SITE ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>' : ''}
 <style>
-*{box-sizing:border-box;margin:0}
-body{min-height:100vh;display:grid;place-items:center;padding:16px;font-family:system-ui,sans-serif;color:#fff;background:#000}
-main{width:100%;max-width:420px;background:#000;border:1px solid #26262b;border-top:4px solid #e61e2d;border-radius:18px;overflow:hidden;text-align:center;animation:up .5s ease}
-img.logo{width:220px;max-width:70%;display:block;margin:24px auto 0}
-img.banner{width:100%;display:block}
-section{padding:24px}
-img.avatar{width:80px;height:80px;border-radius:50%;border:3px solid #e61e2d}
-h1{font-size:22px;margin:14px 0 8px}
-p{color:#a1a1aa;line-height:1.5;margin-bottom:16px}
-label{display:flex;gap:10px;justify-content:center;margin-bottom:16px;cursor:pointer}
-button{width:100%;padding:14px;border:0;border-radius:10px;background:#e61e2d;color:#fff;font-size:16px;font-weight:700;cursor:pointer}
-button:hover{background:#c4101f}
-.cf-turnstile{display:flex;justify-content:center;margin-bottom:16px}
-@keyframes up{from{opacity:0;transform:translateY(20px)}}
+  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --red:    #e61e2d;
+    --red2:   #c4101f;
+    --bg:     #0a0a0b;
+    --card:   #111114;
+    --border: #1f1f24;
+    --muted:  #71717a;
+    --text:   #fafafa;
+  }
+
+  body {
+    min-height: 100vh;
+    display: grid;
+    place-items: center;
+    padding: 20px 16px;
+    font-family: 'Inter', system-ui, sans-serif;
+    color: var(--text);
+    background: var(--bg);
+    background-image:
+      radial-gradient(ellipse 80% 50% at 50% -10%, rgba(230,30,45,.18) 0%, transparent 70%);
+  }
+
+  main {
+    width: 100%;
+    max-width: 440px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    overflow: hidden;
+    text-align: center;
+    animation: fadeUp .45s cubic-bezier(.22,.68,0,1.2) both;
+    box-shadow: 0 0 0 1px rgba(255,255,255,.04), 0 24px 64px rgba(0,0,0,.55);
+  }
+
+  /* ── banner / logo ── */
+  .banner-wrap { position: relative; overflow: hidden; }
+  img.banner   { width: 100%; display: block; max-height: 200px; object-fit: cover; }
+  .banner-fade {
+    position: absolute; inset: auto 0 0 0; height: 60%;
+    background: linear-gradient(to bottom, transparent, var(--card));
+  }
+  img.logo {
+    width: 120px; height: 120px; border-radius: 50%;
+    display: block; margin: 28px auto 0;
+    border: 3px solid var(--border);
+    object-fit: cover;
+  }
+
+  /* ── card body ── */
+  section { padding: 28px 28px 32px; }
+
+  .badge {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
+    color: var(--red); background: rgba(230,30,45,.12);
+    border: 1px solid rgba(230,30,45,.25);
+    padding: 4px 10px; border-radius: 999px; margin-bottom: 14px;
+  }
+  .badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--red); animation: pulse 1.6s infinite; }
+
+  img.avatar {
+    width: 72px; height: 72px; border-radius: 50%;
+    border: 3px solid var(--red);
+    margin: 0 auto 14px;
+    display: block;
+    box-shadow: 0 0 0 4px rgba(230,30,45,.15);
+  }
+
+  h1 { font-size: 22px; font-weight: 700; margin-bottom: 6px; letter-spacing: -.3px; }
+  p  { color: var(--muted); line-height: 1.6; margin-bottom: 22px; font-size: 14px; }
+  p b { color: var(--text); }
+
+  .divider { height: 1px; background: var(--border); margin: 0 0 22px; }
+
+  /* ── checkbox ── */
+  .check-label {
+    display: flex; align-items: flex-start; gap: 10px;
+    text-align: left; margin-bottom: 20px; cursor: pointer;
+    font-size: 13px; color: var(--muted); line-height: 1.5;
+  }
+  .check-label input[type=checkbox] {
+    appearance: none; -webkit-appearance: none;
+    width: 18px; height: 18px; min-width: 18px; border-radius: 5px;
+    border: 2px solid var(--border); background: transparent;
+    cursor: pointer; margin-top: 1px; transition: all .2s;
+    position: relative;
+  }
+  .check-label input[type=checkbox]:checked {
+    background: var(--red); border-color: var(--red);
+  }
+  .check-label input[type=checkbox]:checked::after {
+    content: '';
+    position: absolute; left: 4px; top: 1px;
+    width: 6px; height: 10px;
+    border: 2px solid #fff; border-top: none; border-left: none;
+    transform: rotate(45deg);
+  }
+
+  /* ── captcha ── */
+  .cf-turnstile { display: flex; justify-content: center; margin-bottom: 20px; }
+
+  /* ── button ── */
+  button {
+    width: 100%; padding: 14px;
+    border: none; border-radius: 12px;
+    background: var(--red);
+    color: #fff; font-size: 15px; font-weight: 700;
+    cursor: pointer; letter-spacing: -.1px;
+    transition: background .18s, transform .12s, box-shadow .18s;
+    box-shadow: 0 4px 20px rgba(230,30,45,.35);
+  }
+  button:hover  { background: var(--red2); box-shadow: 0 6px 28px rgba(230,30,45,.45); }
+  button:active { transform: scale(.98); }
+
+  /* ── footer note ── */
+  .note { margin-top: 18px; font-size: 12px; color: #3f3f46; }
+
+  /* ── animations ── */
+  @keyframes fadeUp {
+    from { opacity: 0; transform: translateY(28px) scale(.97); }
+    to   { opacity: 1; transform: translateY(0)    scale(1);   }
+  }
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50%       { opacity: .35; }
+  }
 </style></head><body><main>
-${image ? `<img class="${banner ? 'banner' : 'logo'}" src="${esc(image)}" alt="">` : ''}
+${banner
+  ? `<div class="banner-wrap"><img class="banner" src="${esc(banner)}" alt=""><div class="banner-fade"></div></div>`
+  : image
+    ? `<img class="logo" src="${esc(image)}" alt="">`
+    : ''}
 <section>${body}</section></main></body></html>`;
 }
 
@@ -876,7 +995,11 @@ function send(res, status, html) {
   res.end(html);
 }
 
-const msgPage  = (title, text) => page(title, `<h1>${esc(title)}</h1><p>${esc(text)}</p>`);
+const msgPage = (title, text) => page(title, `
+  <div class="badge">🛡️ HTRB Security</div>
+  <h1>${esc(title)}</h1>
+  <p>${esc(text)}</p>
+`);
 const expiredR = res => send(res, 400, msgPage('❌ Invalid or Expired Link', 'Go back to Discord and click Verify Now ulit.'));
 
 function readBody(req) {
@@ -1011,15 +1134,22 @@ async function handleWeb(req, res) {
     if (!member) return expiredR(res);
 
     return send(res, 200, page('Verification', `
-<img class="avatar" src="${esc(member.user.displayAvatarURL({ extension: 'png', size: 128 }))}" alt="">
-<h1>Hi, ${esc(member.user.username)}!</h1>
-<p>Verify to access <b>${esc(guild.name)}</b>. Mabilis lang!</p>
-<form method="post" action="/verify">
-  <input type="hidden" name="token" value="${esc(token)}">
-  <label><input type="checkbox" name="agree" required> I agree to the server rules</label>
-  ${TS_SITE ? `<div class="cf-turnstile" data-sitekey="${esc(TS_SITE)}" data-theme="dark"></div>` : ''}
-  <button type="submit">✅ Verify Me</button>
-</form>`));
+  <div class="badge">🛡️ HTRB Security</div>
+  <img class="avatar" src="${esc(member.user.displayAvatarURL({ extension: 'png', size: 128 }))}" alt="">
+  <h1>Hey, ${esc(member.user.username)}!</h1>
+  <p>Complete verification to access <b>${esc(guild.name)}</b>.<br>It only takes a second!</p>
+  <div class="divider"></div>
+  <form method="post" action="/verify">
+    <input type="hidden" name="token" value="${esc(token)}">
+    <label class="check-label">
+      <input type="checkbox" name="agree" required>
+      <span>I have read and agree to the server rules and Discord's Terms of Service.</span>
+    </label>
+    ${TS_SITE ? `<div class="cf-turnstile" data-sitekey="${esc(TS_SITE)}" data-theme="dark"></div>` : ''}
+    <button type="submit">✅ Verify Me</button>
+  </form>
+  <p class="note">This link is for you only — do not share it.</p>
+`));
   }
 
   if (req.method === 'POST') {
