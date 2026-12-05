@@ -1090,7 +1090,7 @@ async function handleOAuthCallback(url, res) {
 
   const result = await grantVerify(stateData, discordUser);
   return send(res, result.ok ? 200 : 403, msgPage(
-    result.ok ? '✅ Verified, Ayos!' : '❌ Not Verified',
+    result.ok ? '✔ Verified, Ayos!' : '❌ Not Verified',
     result.message
   ));
 }
@@ -1142,7 +1142,7 @@ async function handleWeb(req, res) {
       <span>I have read and agree to the server rules and Discord's Terms of Service.</span>
     </label>
     ${TS_SITE ? `<div class="cf-turnstile" data-sitekey="${esc(TS_SITE)}" data-theme="dark"></div>` : ''}
-    <button type="submit">✅ Verify Me</button>
+    <button type="submit"> ✔ Verify Me</button>
   </form>
   <p class="note">This link is for you only — do not share it.</p>
 `));
@@ -1157,7 +1157,7 @@ async function handleWeb(req, res) {
     }
     const result = await grantVerify(data, null);
     return send(res, result.ok ? 200 : 403, msgPage(
-      result.ok ? '✅ Success, Ayos!' : '❌ Not Verified',
+      result.ok ? '✔ Success, Ayos!' : '❌ Not Verified',
       result.message
     ));
   }
