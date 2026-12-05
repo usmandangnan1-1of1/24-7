@@ -26,6 +26,8 @@ const PUBLIC_URL = (process.env.PUBLIC_URL
   || (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : '')).replace(/\/+$/, '');
 const IMAGE_URL  = process.env.VERIFY_IMAGE_URL;          // optional: sariling image/GIF link
 const LOGO       = path.join(__dirname, 'logo.png');      // default na logo ng panel at website
+const GIF        = path.join(__dirname, 'banner.gif');    // GIF banner ng website
+const WEB_BANNER = process.env.WEB_BANNER_URL;            // optional: direct link ng GIF
 const TS_SITE    = process.env.TURNSTILE_SITE_KEY;        // optional: Cloudflare Turnstile CAPTCHA
 const TS_SECRET  = process.env.TURNSTILE_SECRET_KEY;
 
@@ -768,7 +770,9 @@ async function grantVerify({ guildId, userId }) {
 const esc = t => String(t).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 
 function page(title, body) {
-  const image = IMAGE_URL || (fs.existsSync(LOGO) ? '/logo.png' : '');
+  // Banner ng website: WEB_BANNER_URL, tapos banner.gif, kung wala ay logo
+  const banner = WEB_BANNER || (fs.existsSync(GIF) ? '/banner.gif' : '');
+  const image = banner || IMAGE_URL || (fs.existsSync(LOGO) ? '/logo.png' : '');
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -780,7 +784,8 @@ body{min-height:100vh;display:grid;place-items:center;padding:16px;font-family:s
  background:#000}
 main{width:100%;max-width:420px;background:#000;border:1px solid #26262b;border-top:4px solid #e61e2d;border-radius:18px;overflow:hidden;
  text-align:center;animation:up .5s ease}
-img.banner{width:220px;max-width:70%;display:block;margin:24px auto 0}
+img.logo{width:220px;max-width:70%;display:block;margin:24px auto 0}
+img.banner{width:100%;display:block}
 section{padding:24px}
 img.avatar{width:80px;height:80px;border-radius:50%;border:3px solid #e61e2d}
 h1{font-size:22px;margin:14px 0 8px}
@@ -791,7 +796,7 @@ button:hover{background:#c4101f}
 .cf-turnstile{display:flex;justify-content:center;margin-bottom:16px}
 @keyframes up{from{opacity:0;transform:translateY(20px)}}
 </style></head><body><main>
-${image ? `<img class="banner" src="${esc(image)}" alt="">` : ''}
+${image ? `<img class="${banner ? 'banner' : 'logo'}" src="${esc(image)}" alt="">` : ''}
 <section>${body}</section></main></body></html>`;
 }
 
@@ -828,6 +833,10 @@ async function passedCaptcha(response) {
 async function handleWeb(req, res) {
   const url = new URL(req.url, 'http://localhost');
 
+  if (url.pathname === '/banner.gif' && fs.existsSync(GIF)) {
+    res.writeHead(200, { 'Content-Type': 'image/gif' });
+    return fs.createReadStream(GIF).pipe(res);
+  }
   if (url.pathname === '/logo.png' && fs.existsSync(LOGO)) {
     res.writeHead(200, { 'Content-Type': 'image/png' });
     return fs.createReadStream(LOGO).pipe(res);
