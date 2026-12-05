@@ -992,7 +992,7 @@ function send(res, status, html) {
 }
 
 const msgPage = (title, text) => page(title, `
-  <div class="badge">🛡️ HTRB Security</div>
+  <div class="badge">⛉ HTRB Security Made By @ HTRB3511</div>
   <h1>${esc(title)}</h1>
   <p>${esc(text)}</p>
 `);
