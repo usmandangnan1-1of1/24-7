@@ -751,16 +751,12 @@ async function handleVerifyButton(interaction) {
     }
 
     const linkBtn = new ButtonBuilder()
-      .setLabel('🔗 Open Verification Page')
+      .setLabel('✅ Verify Now')
       .setStyle(ButtonStyle.Link)
       .setURL(verifyUrl);
 
     return interaction.reply({
-      embeds: [secEmbed(
-        `${E.Good} Click to Verify!`,
-        `${E.arrow} Pindutin ang button para buksan ang verification page.\n${E.warning} Para sa'yo lang ito — huwag ibahagi!`,
-        PURPLE
-      )],
+      content: `> ${E.arrow} Click the button to open the verification page. Para sa'yo lang ito!`,
       components: [new ActionRowBuilder().addComponents(linkBtn)],
       flags: MessageFlags.Ephemeral,
     });
