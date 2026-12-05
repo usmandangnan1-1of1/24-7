@@ -1130,7 +1130,7 @@ async function handleWeb(req, res) {
     if (!member) return expiredR(res);
 
     return send(res, 200, page('Verification', `
-  <div class="badge">🛡️ HTRB Security</div>
+  <div class="badge">⛉ HTRB Security Made By @ HTRB3511 </div>
   <img class="avatar" src="${esc(member.user.displayAvatarURL({ extension: 'png', size: 128 }))}" alt="">
   <h1>Hey, ${esc(member.user.username)}!</h1>
   <p>Complete verification to access <b>${esc(guild.name)}</b>.<br>It only takes a second!</p>
