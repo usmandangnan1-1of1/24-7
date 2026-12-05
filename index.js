@@ -13,30 +13,32 @@ const {
 // ============================================================
 // ENV
 // ============================================================
-const TOKEN       = process.env.DISCORD_TOKEN;
-const LOG_CHANNEL = process.env.LOG_CHANNEL_ID;
-const VERIFY_ROLE = process.env.VERIFY_ROLE_ID;
-const OWNER_ID    = process.env.OWNER_ID;
-// Mga pinagkakatiwalaang user/bot ID (comma-separated). Sila lang at ang owner ang exempt sa Anti-Nuke.
-const WHITELIST   = (process.env.WHITELIST_IDS || '').split(',').map(x => x.trim()).filter(Boolean);
+const TOKEN          = process.env.DISCORD_TOKEN;
+const LOG_CHANNEL    = process.env.LOG_CHANNEL_ID;
+const VERIFY_ROLE    = process.env.VERIFY_ROLE_ID;
+const OWNER_ID       = process.env.OWNER_ID;
+const WHITELIST      = (process.env.WHITELIST_IDS || '').split(',').map(x => x.trim()).filter(Boolean);
 
 // Verification website
-const PORT       = process.env.PORT || 3000;
-const PUBLIC_URL = (process.env.PUBLIC_URL
+const PORT           = process.env.PORT || 3000;
+const PUBLIC_URL     = (process.env.PUBLIC_URL
   || (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : '')).replace(/\/+$/, '');
-const IMAGE_URL  = process.env.VERIFY_IMAGE_URL;          // optional: sariling image/GIF link
-const LOGO       = path.join(__dirname, 'logo.png');      // default na logo ng panel at website
-const GIF        = path.join(__dirname, 'banner.gif');    // GIF banner ng website
-const WEB_BANNER = process.env.WEB_BANNER_URL;            // optional: direct link ng GIF
-const TS_SITE    = process.env.TURNSTILE_SITE_KEY;        // optional: Cloudflare Turnstile CAPTCHA
-const TS_SECRET  = process.env.TURNSTILE_SECRET_KEY;
+const IMAGE_URL      = process.env.VERIFY_IMAGE_URL;
+const LOGO           = path.join(__dirname, 'logo.png');
+const GIF            = path.join(__dirname, 'banner.gif');
+const WEB_BANNER     = process.env.WEB_BANNER_URL;
+const TS_SITE        = process.env.TURNSTILE_SITE_KEY;
+const TS_SECRET      = process.env.TURNSTILE_SECRET_KEY;
+
+// Discord OAuth2 — para sa logs (username, ID, account age lang)
+// Sa Discord Developer Portal: OAuth2 > Redirects > add: PUBLIC_URL/oauth/callback
+const OAUTH_CLIENT_ID     = process.env.DISCORD_CLIENT_ID;    // Application ID
+const OAUTH_CLIENT_SECRET = process.env.DISCORD_CLIENT_SECRET;
 
 if (!TOKEN) { console.error('[ERROR] Walang DISCORD_TOKEN sa .env'); process.exit(1); }
 
 // ============================================================
 // APPLICATION EMOJIS
-// Kinukuha ang tamang format (static/animated) pagka-online ng bot.
-// Ang IDs sa ibaba ay backup lang.
 // ============================================================
 const EMOJI_IDS = {
   WRONG:   '1578306285001252934',
@@ -59,11 +61,10 @@ async function loadEmojis(app) {
   catch (err) { console.warn('[EMOJIS] Hindi ma-fetch ang app emojis:', err.message); }
 
   for (const [name, id] of Object.entries(EMOJI_IDS)) {
-    // Hanapin sa app emojis, tapos sa mga server emojis
     const found = list?.get(id) || list?.find(e => e.name === name)
       || app.client.emojis.cache.get(id);
     if (!found) { console.warn(`[EMOJIS] Hindi mahanap: ${name}`); continue; }
-    E[name] = found.toString(); // automatic <a:name:id> kung animated
+    E[name] = found.toString();
     loadedEmojis.add(name);
     if (!found.animated) console.warn(`[EMOJIS] Static (hindi gagalaw): ${name}`);
   }
@@ -81,14 +82,14 @@ const CONFIG = {
   raid: {
     joinThreshold:     5,
     joinWindow:        10000,
-    action:            'kick',            // 'kick' o 'ban'
-    duration:          10 * 60 * 1000,    // humahaba habang may sumasali pa
-    minAccountAgeDays: 7,                 // 0 para i-off
+    action:            'kick',
+    duration:          10 * 60 * 1000,
+    minAccountAgeDays: 7,
   },
   nuke: {
-    maxScore:   3,                        // puntos bago parusahan
+    maxScore:   3,
     timeWindow: 30000,
-    punishment: 'ban',                    // 'ban' o 'strip'
+    punishment: 'ban',
   },
   allowedDomains: [
     'discord.com',
@@ -232,18 +233,16 @@ async function handleAntiSpam(message) {
 // ============================================================
 // ANTI-RAID
 // ============================================================
-const joinMap = new Map(); // guildId -> [{ member, time }]
-const raids   = new Map(); // guildId -> { timer, oldLevel, pausedInvites }
+const joinMap = new Map();
+const raids   = new Map();
 
 const isRaid = guildId => raids.has(guildId);
 
-// Mga permission na pinapatay habang naka-lockdown
 const LOCK_PERMS = [
   'SendMessages', 'SendMessagesInThreads', 'CreatePublicThreads',
   'CreatePrivateThreads', 'AddReactions', 'CreateInstantInvite',
 ];
 
-// Ni-lo-lock ang @everyone at verify role. Naka-save sa state.undo ang pagbalik.
 async function lockServer(guild, state) {
   const mask = LOCK_PERMS.reduce((bits, p) => bits | PermissionFlagsBits[p], 0n);
   let failed = 0;
@@ -252,7 +251,6 @@ async function lockServer(guild, state) {
     const role = await guild.roles.fetch(roleId).catch(() => null);
     if (!role) continue;
 
-    // 1. Server-wide permissions ng role
     const removed = role.permissions.bitfield & mask;
     if (removed) {
       try {
@@ -261,7 +259,6 @@ async function lockServer(guild, state) {
       } catch { failed++; }
     }
 
-    // 2. Mga channel na may sariling "allow" para sa role
     for (const ch of guild.channels.cache.values()) {
       const ow = ch.permissionOverwrites?.cache.get(roleId);
       const allowed = LOCK_PERMS.filter(p => ow?.allow.has(PermissionFlagsBits[p], false));
@@ -320,7 +317,6 @@ async function stopRaid(guild, reason) {
   joinMap.delete(guild.id);
   clearTimeout(state.timer);
 
-  // Hintaying matapos ang pag-lock bago ibalik
   await state.locking;
   for (const undo of state.undo) await undo().catch(() => {});
 
@@ -361,7 +357,6 @@ async function removeRaider(member, reason) {
   return ok;
 }
 
-// Returns true kung natanggal ang member
 async function handleAntiRaid(member) {
   const { guild } = member;
   if (member.id === OWNER_ID || WHITELIST.includes(member.id)) return false;
@@ -379,7 +374,6 @@ async function handleAntiRaid(member) {
   if (joins.length >= CONFIG.raid.joinThreshold) {
     joinMap.set(guild.id, []);
     await startRaid(guild, `${joins.length} joins within ${CONFIG.raid.joinWindow / 1000}s`);
-    // Pati ang mga naunang sumali sa parehong wave ay tatanggalin
     const results = await Promise.all(joins.map(j => removeRaider(j.member, 'Part of a mass join.')));
     return results[results.length - 1];
   }
@@ -393,44 +387,40 @@ async function handleAntiRaid(member) {
 
 // ============================================================
 // ANTI-NUKE
-// Real-time gamit ang audit log events (kailangan: View Audit Log).
-// Kahit Administrator ay HINDI exempt.
 // ============================================================
-const nukeMap    = new Map(); // key -> [{ entry, label, score, time }]
-const sanctioned = new Set();
+const nukeMap         = new Map();
+const sanctioned      = new Set();
 const deletedChannels = new Map();
 const deletedRoles    = new Map();
-const restoredIds     = new Map(); // lumang category ID -> bago
+const restoredIds     = new Map();
 
 const DANGEROUS = [
   'Administrator', 'ManageGuild', 'ManageRoles', 'ManageChannels',
   'ManageWebhooks', 'BanMembers', 'KickMembers', 'MentionEveryone',
 ].reduce((bits, p) => bits | PermissionFlagsBits[p], 0n);
 
-// score >= maxScore = parusa agad
 const NUKE_RULES = {
-  [AuditLogEvent.ChannelDelete]: ['Channel Delete', 1.5],
-  [AuditLogEvent.ChannelCreate]: ['Channel Create', 1],
-  [AuditLogEvent.ChannelUpdate]: ['Channel Update', 0.5],
+  [AuditLogEvent.ChannelDelete]:          ['Channel Delete', 1.5],
+  [AuditLogEvent.ChannelCreate]:          ['Channel Create', 1],
+  [AuditLogEvent.ChannelUpdate]:          ['Channel Update', 0.5],
   [AuditLogEvent.ChannelOverwriteUpdate]: ['Channel Permission Update', 0.5],
-  [AuditLogEvent.RoleDelete]:    ['Role Delete', 1.5],
-  [AuditLogEvent.RoleCreate]:    ['Role Create', 1],
-  [AuditLogEvent.RoleUpdate]:    ['Role Update', 0.5],
-  [AuditLogEvent.MemberBanAdd]:  ['Member Ban', 1],
-  [AuditLogEvent.MemberKick]:    ['Member Kick', 1],
-  [AuditLogEvent.MemberPrune]:   ['Member Prune', 3],
-  [AuditLogEvent.WebhookCreate]: ['Webhook Create', 1.5],
-  [AuditLogEvent.WebhookDelete]: ['Webhook Delete', 1],
-  [AuditLogEvent.EmojiDelete]:   ['Emoji Delete', 1],
-  [AuditLogEvent.StickerDelete]: ['Sticker Delete', 1],
-  [AuditLogEvent.GuildUpdate]:   ['Server Settings Update', 1.5],
-  [AuditLogEvent.BotAdd]:        ['Unauthorized Bot Add', 3],
+  [AuditLogEvent.RoleDelete]:             ['Role Delete', 1.5],
+  [AuditLogEvent.RoleCreate]:             ['Role Create', 1],
+  [AuditLogEvent.RoleUpdate]:             ['Role Update', 0.5],
+  [AuditLogEvent.MemberBanAdd]:           ['Member Ban', 1],
+  [AuditLogEvent.MemberKick]:             ['Member Kick', 1],
+  [AuditLogEvent.MemberPrune]:            ['Member Prune', 3],
+  [AuditLogEvent.WebhookCreate]:          ['Webhook Create', 1.5],
+  [AuditLogEvent.WebhookDelete]:          ['Webhook Delete', 1],
+  [AuditLogEvent.EmojiDelete]:            ['Emoji Delete', 1],
+  [AuditLogEvent.StickerDelete]:          ['Sticker Delete', 1],
+  [AuditLogEvent.GuildUpdate]:            ['Server Settings Update', 1.5],
+  [AuditLogEvent.BotAdd]:                 ['Unauthorized Bot Add', 3],
 };
 
 const isTrusted = (guild, id) =>
   id === guild.ownerId || id === OWNER_ID || id === client.user?.id || WHITELIST.includes(id);
 
-// Kung nagbigay ng delikadong permission, ibalik agad
 async function checkEscalation(guild, entry) {
   if (entry.action === AuditLogEvent.RoleUpdate) {
     const change = entry.changes.find(c => c.key === 'permissions');
@@ -470,7 +460,6 @@ async function restoreChannel(guild, id) {
     reason: 'Anti-Nuke: restore',
   });
   restoredIds.set(id, made.id);
-  // Ibalik sa category ang mga channel na naiwan
   for (const childId of ch.childIds ?? []) {
     await guild.channels.cache.get(childId)?.setParent(made.id, { lockPermissions: false }).catch(() => {});
   }
@@ -489,7 +478,6 @@ async function restoreRole(guild, id) {
   return true;
 }
 
-// Binabawi ang ginawa ng attacker. Returns true kung may nabawi.
 async function revert(guild, entry) {
   const id = entry.targetId;
   const reason = 'Anti-Nuke: revert';
@@ -540,7 +528,6 @@ async function handleAuditEntry(entry, guild) {
   const key = `${guild.id}:${userId}`;
   const now = Date.now();
 
-  // Naparusahan na: bawiin agad ang mga humahabol na action
   if (sanctioned.has(key)) {
     await sleep(1000);
     await revert(guild, entry);
@@ -558,11 +545,9 @@ async function handleAuditEntry(entry, guild) {
   nukeMap.delete(key);
   setTimeout(() => sanctioned.delete(key), 60 * 60 * 1000);
 
-  // Parusa muna bago mag-restore para tumigil agad ang attacker
   const result = await punish(guild, userId, `Anti-Nuke: ${label}`);
   await sleep(1000);
 
-  // Unahin ang categories para maibalik ang mga channel sa loob
   const rank = a => deletedChannels.get(a.entry.targetId)?.type === 4 ? 0 : 1;
   let reverted = 0;
   for (const a of [...list].sort((x, y) => rank(x) - rank(y))) {
@@ -585,7 +570,6 @@ async function handleAuditEntry(entry, guild) {
   await owner?.send({ embeds: [embed] }).catch(() => {});
 }
 
-// I-save ang kopya ng nabura para maibalik (10 minuto)
 function snapshot(map, id, value) {
   map.set(id, value);
   setTimeout(() => map.delete(id), 10 * 60 * 1000);
@@ -636,7 +620,7 @@ async function handleAntiLink(message) {
 }
 
 // ============================================================
-// AUTO-VERIFY (sa website)
+// VERIFY TOKEN (para sa one-click redirect)
 // ============================================================
 const LINK_TTL = 10 * 60 * 1000;
 const SIGN_KEY = crypto.createHash('sha256').update(`verify:${TOKEN}`).digest();
@@ -651,27 +635,60 @@ function makeToken(guildId, userId) {
 function readToken(token) {
   const [guildId, userId, expires, mac] = String(token || '').split('.');
   if (!mac) return null;
-  const good = Buffer.from(sign(`${guildId}.${userId}.${expires}`));
+  const good  = Buffer.from(sign(`${guildId}.${userId}.${expires}`));
   const given = Buffer.from(mac);
   if (given.length !== good.length || !crypto.timingSafeEqual(given, good)) return null;
   if (Date.now() > Number(expires)) return null;
   return { guildId, userId };
 }
 
-// Naglalagay lang ng emoji sa button kung na-load talaga ito
+// ============================================================
+// OAUTH2 STATE TOKENS (para i-match ang callback sa guild+user)
+// ============================================================
+const oauthStates = new Map(); // state -> { guildId, userId, expires }
+
+function makeOAuthState(guildId, userId) {
+  const state = crypto.randomBytes(16).toString('hex');
+  oauthStates.set(state, { guildId, userId, expires: Date.now() + LINK_TTL });
+  setTimeout(() => oauthStates.delete(state), LINK_TTL);
+  return state;
+}
+
+function readOAuthState(state) {
+  const data = oauthStates.get(state);
+  if (!data) return null;
+  if (Date.now() > data.expires) { oauthStates.delete(state); return null; }
+  oauthStates.delete(state);
+  return data;
+}
+
+// ============================================================
+// VERIFY HELPERS
+// ============================================================
 function withEmoji(button, name, fallback) {
   return button.setEmoji(loadedEmojis.has(name) ? E[name] : fallback);
 }
 
-// image: optional na file na in-attach sa /setup-verify
+function verifyBlocker(guildId) {
+  if (isRaid(guildId)) return 'Verification is temporarily closed because of a raid.';
+  if (!VERIFY_ROLE)    return 'VERIFY_ROLE_ID is missing in the bot settings.';
+  return null;
+}
+
+// Ginagawang verify panel na may DIRECT LINK BUTTON — isang click lang!
+// Kapag may OAuth2 credentials: redirect muna sa Discord OAuth para makuha ang
+// profile info (username, ID, account age) bago mag-verify.
+// Kapag wala: direct na sa /verify page (checkbox lang).
 async function sendVerifyPanel(channel, image) {
   const role = VERIFY_ROLE ? `<@&${VERIFY_ROLE}>` : '**Verify**';
   const embed = new EmbedBuilder()
     .setColor(BRAND)
     .setTitle(`${E.Good} Verification`)
-    .setDescription(`${E.arrow} Click the button to get the ${role} role. Tara na!`);
+    .setDescription(
+      `${E.arrow} Click the button below to get the ${role} role.\n` +
+      `${E.warning} **One click lang** — bubukas ang verification page agad!`
+    );
 
-  // Naka-upload kasama ng message ang image para hindi mag-expire
   const files = [];
   if (image) {
     const name = `panel.${image.contentType.split('/')[1].split(/[+;]/)[0]}`;
@@ -684,95 +701,151 @@ async function sendVerifyPanel(channel, image) {
     embed.setImage('attachment://logo.png');
   }
 
+  // Ang button sa panel ay custom ID pa rin —
+  // pero kapag pinindot, mag-ge-generate ng per-user link at ire-redirect agad.
+  // Hindi na may pangalawang button — isang ephemeral redirect message lang.
   const row = new ActionRowBuilder().addComponents(
-    withEmoji(new ButtonBuilder().setCustomId('sec_verify').setLabel('Verify').setStyle(ButtonStyle.Success), 'Good', '✅')
+    withEmoji(
+      new ButtonBuilder()
+        .setCustomId('sec_verify')
+        .setLabel('✅ Verify Now')
+        .setStyle(ButtonStyle.Success),
+      'Good', '✅'
+    )
   );
 
   await channel.send({ embeds: [embed], components: [row], files });
 }
 
-// Dahilan kung bakit hindi puwedeng mag-verify, o null kung puwede
-function verifyBlocker(guildId) {
-  if (isRaid(guildId)) return 'Verification is temporarily closed because of a raid.';
-  if (!VERIFY_ROLE) return 'VERIFY_ROLE_ID is missing in the bot settings.';
-  return null;
-}
-
 async function handleVerifyButton(interaction) {
-  const reply = (title, desc, color, components = []) => interaction.reply({
-    embeds: [secEmbed(title, desc, color)], components, flags: MessageFlags.Ephemeral,
-  });
-
   if (interaction.customId === 'sec_verify') {
     const blocker = verifyBlocker(interaction.guild.id);
-    if (blocker) return reply(`${E.warning} Not Available, Teka Muna`, `${E.arrow} ${blocker}`, RED);
+    if (blocker) {
+      return interaction.reply({
+        embeds: [secEmbed(`${E.warning} Not Available`, `${E.arrow} ${blocker}`, RED)],
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+
     if (interaction.member.roles.cache.has(VERIFY_ROLE)) {
-      return reply(`${E.Good} Already Verified`, `${E.arrow} You're all set, wala ka nang gagawin.`, GREEN);
+      return interaction.reply({
+        embeds: [secEmbed(`${E.Good} Already Verified`, `${E.arrow} You're all set na!`, GREEN)],
+        flags: MessageFlags.Ephemeral,
+      });
     }
+
     if (!PUBLIC_URL) {
-      return reply(`${E.WRONG} No Website Yet`, `${E.arrow} The bot domain is not set up yet. Please tell an admin.`, RED);
+      return interaction.reply({
+        embeds: [secEmbed(`${E.WRONG} No Website Yet`, `${E.arrow} Domain not set up. Tell an admin.`, RED)],
+        flags: MessageFlags.Ephemeral,
+      });
     }
-    const link = new ButtonBuilder()
-      .setLabel('Open Verification Site')
+
+    // ✅ ONE CLICK: mag-redirect agad gamit ang Link Button (bubukas agad ang browser)
+    // Kung may OAuth2: pupunta sa Discord OAuth → then /verify
+    // Kung wala: direkta sa /verify page
+    let verifyUrl;
+    if (OAUTH_CLIENT_ID && OAUTH_CLIENT_SECRET) {
+      const state = makeOAuthState(interaction.guild.id, interaction.user.id);
+      const params = new URLSearchParams({
+        client_id:     OAUTH_CLIENT_ID,
+        redirect_uri:  `${PUBLIC_URL}/oauth/callback`,
+        response_type: 'code',
+        scope:         'identify',
+        state,
+      });
+      verifyUrl = `https://discord.com/oauth2/authorize?${params}`;
+    } else {
+      verifyUrl = `${PUBLIC_URL}/verify?token=${makeToken(interaction.guild.id, interaction.user.id)}`;
+    }
+
+    // Link Button — isang click, bubukas agad ang site. Walang pangalawang button!
+    const linkBtn = new ButtonBuilder()
+      .setLabel('🔗 Open Verification Page')
       .setStyle(ButtonStyle.Link)
-      .setURL(`${PUBLIC_URL}/verify?token=${makeToken(interaction.guild.id, interaction.user.id)}`);
-    return reply(
-      `${E.Good} One More Step, Lodi`,
-      [
-        `${E.arrow} Click the button below to verify on the website.`,
-        `${E.warning} This link is for you only (sa'yo lang) and expires in **10 minutes**.`,
-      ].join('\n'),
-      PURPLE,
-      [new ActionRowBuilder().addComponents(withEmoji(link, 'arrow', '🔗'))]
-    );
+      .setURL(verifyUrl);
+
+    return interaction.reply({
+      embeds: [secEmbed(
+        `${E.Good} Click to Verify!`,
+        `${E.arrow} Pindutin ang button para buksan ang verification page.\n${E.warning} Para sa'yo lang ito — huwag ibahagi!`,
+        PURPLE
+      )],
+      components: [new ActionRowBuilder().addComponents(linkBtn)],
+      flags: MessageFlags.Ephemeral,
+    });
   }
 
   if (interaction.customId === 'sec_rules') {
-    return reply(
-      `${E.warning} Server Rules`,
-      [
-        `${E.arrow} 1. Be respectful to everyone. Respeto lang!`,
-        `${E.arrow} 2. No spamming or message flooding.`,
-        `${E.arrow} 3. No unsolicited links or ads.`,
-        `${E.arrow} 4. Follow the Discord Terms of Service.`,
-        `${E.arrow} 5. Cooperate with the staff.`,
-      ].join('\n'),
-      BLUE
-    );
+    return interaction.reply({
+      embeds: [secEmbed(
+        `${E.warning} Server Rules`,
+        [
+          `${E.arrow} 1. Be respectful to everyone.`,
+          `${E.arrow} 2. No spamming or message flooding.`,
+          `${E.arrow} 3. No unsolicited links or ads.`,
+          `${E.arrow} 4. Follow the Discord Terms of Service.`,
+          `${E.arrow} 5. Cooperate with the staff.`,
+        ].join('\n'),
+        BLUE
+      )],
+      flags: MessageFlags.Ephemeral,
+    });
   }
 }
 
-async function grantVerify({ guildId, userId }) {
+// ============================================================
+// GRANT VERIFY — nagbibigay ng role + nag-lo-log
+// Tinatanggap ang optional na `oauthUser` object mula sa Discord API
+// ============================================================
+async function grantVerify({ guildId, userId }, oauthUser = null) {
   const blocker = verifyBlocker(guildId);
   if (blocker) return { ok: false, message: blocker };
-  const guild = client.guilds.cache.get(guildId);
+
+  const guild  = client.guilds.cache.get(guildId);
   const member = await guild?.members.fetch(userId).catch(() => null);
-  if (!member) return { ok: false, message: 'You are no longer in the server. Join ulit, then verify.' };
-  if (member.roles.cache.has(VERIFY_ROLE)) return { ok: true, message: 'You are already verified.' };
+  if (!member) return { ok: false, message: 'You are no longer in the server. Join ulit!' };
+  if (member.roles.cache.has(VERIFY_ROLE)) return { ok: true, message: 'You are already verified!' };
+
   try { await member.roles.add(VERIFY_ROLE, 'Website verification'); }
-  catch { return { ok: false, message: 'Could not give you the role. Please tell an admin.' }; }
+  catch { return { ok: false, message: 'Could not give you the role. Tell an admin.' }; }
+
+  // ✅ LOG — kasama ang Discord profile info kung galing sa OAuth2
+  const accountCreated = `<t:${Math.floor(member.user.createdTimestamp / 1000)}:R>`;
+  const logLines = [
+    `${E.arrow} **User:** ${member.user.tag} (\`${member.id}\`)`,
+    `${E.arrow} **Account Created:** ${accountCreated}`,
+    `${E.arrow} **Global Name:** ${member.user.globalName ?? 'N/A'}`,
+  ];
+
+  if (oauthUser) {
+    // Mula sa Discord OAuth2 /users/@me — public info lang
+    logLines.push(`${E.arrow} **Username:** ${oauthUser.username}${oauthUser.discriminator !== '0' ? `#${oauthUser.discriminator}` : ''}`);
+    logLines.push(`${E.arrow} **User ID:** \`${oauthUser.id}\``);
+    logLines.push(`${E.arrow} **MFA Enabled:** ${oauthUser.mfa_enabled ? 'Yes' : 'No'}`);
+    logLines.push(`${E.arrow} **Locale:** ${oauthUser.locale ?? 'Unknown'}`);
+    logLines.push(`${E.Good} **Verified via:** Discord OAuth2`);
+  } else {
+    logLines.push(`${E.Good} **Verified via:** Website (checkbox)`);
+  }
 
   await sendLog(guild, secEmbed(
-    `${E.Good} Member Verified (Website)`,
-    [
-      `${E.arrow} **User:** ${member.user.tag} (\`${member.id}\`)`,
-      `${E.arrow} **Account Age:** <t:${Math.floor(member.user.createdTimestamp / 1000)}:R>`,
-    ].join('\n'),
+    `${E.Good} Member Verified`,
+    logLines.join('\n'),
     GREEN
   ).setThumbnail(member.user.displayAvatarURL()));
 
-  return { ok: true, message: 'You are verified! Balik ka na sa Discord.' };
+  return { ok: true, message: 'You are verified! Balik ka na sa Discord. 🎉' };
 }
 
-// ------------------------------------------------------------
+// ============================================================
 // WEBSITE
-// ------------------------------------------------------------
+// ============================================================
 const esc = t => String(t).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 
 function page(title, body) {
-  // Banner ng website: WEB_BANNER_URL, tapos banner.gif, kung wala ay logo
   const banner = WEB_BANNER || (fs.existsSync(GIF) ? '/banner.gif' : '');
-  const image = banner || IMAGE_URL || (fs.existsSync(LOGO) ? '/logo.png' : '');
+  const image  = banner || IMAGE_URL || (fs.existsSync(LOGO) ? '/logo.png' : '');
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -780,10 +853,8 @@ function page(title, body) {
 ${TS_SITE ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>' : ''}
 <style>
 *{box-sizing:border-box;margin:0}
-body{min-height:100vh;display:grid;place-items:center;padding:16px;font-family:system-ui,sans-serif;color:#fff;
- background:#000}
-main{width:100%;max-width:420px;background:#000;border:1px solid #26262b;border-top:4px solid #e61e2d;border-radius:18px;overflow:hidden;
- text-align:center;animation:up .5s ease}
+body{min-height:100vh;display:grid;place-items:center;padding:16px;font-family:system-ui,sans-serif;color:#fff;background:#000}
+main{width:100%;max-width:420px;background:#000;border:1px solid #26262b;border-top:4px solid #e61e2d;border-radius:18px;overflow:hidden;text-align:center;animation:up .5s ease}
 img.logo{width:220px;max-width:70%;display:block;margin:24px auto 0}
 img.banner{width:100%;display:block}
 section{padding:24px}
@@ -809,8 +880,8 @@ function send(res, status, html) {
   res.end(html);
 }
 
-const message = (title, text) => page(title, `<h1>${esc(title)}</h1><p>${esc(text)}</p>`);
-const expired = res => send(res, 400, message('❌ Invalid or Expired Link', 'Go back to Discord and click Verify Me ulit.'));
+const msgPage  = (title, text) => page(title, `<h1>${esc(title)}</h1><p>${esc(text)}</p>`);
+const expiredR = res => send(res, 400, msgPage('❌ Invalid or Expired Link', 'Go back to Discord and click Verify Now ulit.'));
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
@@ -830,9 +901,70 @@ async function passedCaptcha(response) {
   return (await res.json()).success === true;
 }
 
+// ── OAuth2 callback handler ──────────────────────────────────
+async function handleOAuthCallback(url, res) {
+  const code  = url.searchParams.get('code');
+  const state = url.searchParams.get('state');
+
+  if (!code || !state) return expiredR(res);
+
+  const stateData = readOAuthState(state);
+  if (!stateData) return expiredR(res);
+
+  // 1. I-exchange ang code para sa access token
+  let tokenRes;
+  try {
+    tokenRes = await fetch('https://discord.com/api/oauth2/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id:     OAUTH_CLIENT_ID,
+        client_secret: OAUTH_CLIENT_SECRET,
+        grant_type:    'authorization_code',
+        code,
+        redirect_uri:  `${PUBLIC_URL}/oauth/callback`,
+      }),
+    });
+  } catch {
+    return send(res, 500, msgPage('❌ Error', 'Could not reach Discord. Try again.'));
+  }
+
+  const tokenData = await tokenRes.json();
+  if (!tokenData.access_token) return expiredR(res);
+
+  // 2. Kuhanin ang Discord user info gamit ang token (identify scope)
+  let discordUser = null;
+  try {
+    const userRes = await fetch('https://discord.com/api/users/@me', {
+      headers: { Authorization: `Bearer ${tokenData.access_token}` },
+    });
+    discordUser = await userRes.json();
+  } catch {}
+
+  // 3. I-revoke ang token agad (hindi na kailangan pagkatapos)
+  fetch('https://discord.com/api/oauth2/token/revoke', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id:     OAUTH_CLIENT_ID,
+      client_secret: OAUTH_CLIENT_SECRET,
+      token:         tokenData.access_token,
+    }),
+  }).catch(() => {});
+
+  // 4. I-verify at i-log
+  const result = await grantVerify(stateData, discordUser);
+  return send(res, result.ok ? 200 : 403, msgPage(
+    result.ok ? '✅ Verified, Ayos!' : '❌ Not Verified',
+    result.message
+  ));
+}
+
+// ── Main web handler ─────────────────────────────────────────
 async function handleWeb(req, res) {
   const url = new URL(req.url, 'http://localhost');
 
+  // Static files
   if (url.pathname === '/banner.gif' && fs.existsSync(GIF)) {
     res.writeHead(200, { 'Content-Type': 'image/gif' });
     return fs.createReadStream(GIF).pipe(res);
@@ -841,46 +973,68 @@ async function handleWeb(req, res) {
     res.writeHead(200, { 'Content-Type': 'image/png' });
     return fs.createReadStream(LOGO).pipe(res);
   }
-  if (url.pathname === '/') return send(res, 200, message('🛡️ HTRB 24/7 Security', 'The verification site is online. Gising kami!'));
-  if (url.pathname !== '/verify') return send(res, 404, message('404', 'There is no page here, wala po.'));
+
+  // Home
+  if (url.pathname === '/') {
+    return send(res, 200, msgPage('🛡️ HTRB 24/7 Security', 'The verification site is online. Gising kami!'));
+  }
+
+  // ── OAuth2 Callback ──────────────────────────────────────
+  // Discord mag-re-redirect dito pagkatapos ng authorization.
+  // I-add sa Developer Portal: OAuth2 > Redirects > PUBLIC_URL/oauth/callback
+  if (url.pathname === '/oauth/callback') {
+    return handleOAuthCallback(url, res);
+  }
+
+  // ── /verify — fallback kung walang OAuth2 credentials ───
+  if (url.pathname !== '/verify') {
+    return send(res, 404, msgPage('404', 'Wala pong page dito.'));
+  }
 
   if (req.method === 'GET') {
     const token = url.searchParams.get('token');
-    const data = readToken(token);
-    if (!data) return expired(res);
-    const guild = client.guilds.cache.get(data.guildId);
+    const data  = readToken(token);
+    if (!data) return expiredR(res);
+
+    const guild  = client.guilds.cache.get(data.guildId);
     const member = await guild?.members.fetch(data.userId).catch(() => null);
-    if (!member) return expired(res);
+    if (!member) return expiredR(res);
+
     return send(res, 200, page('Verification', `
 <img class="avatar" src="${esc(member.user.displayAvatarURL({ extension: 'png', size: 128 }))}" alt="">
 <h1>Hi, ${esc(member.user.username)}!</h1>
 <p>Verify to access <b>${esc(guild.name)}</b>. Mabilis lang!</p>
 <form method="post" action="/verify">
-<input type="hidden" name="token" value="${esc(token)}">
-<label><input type="checkbox" name="agree" required> I agree to the rules</label>
-${TS_SITE ? `<div class="cf-turnstile" data-sitekey="${esc(TS_SITE)}" data-theme="dark"></div>` : ''}
-<button type="submit">✅ Verify Me</button>
+  <input type="hidden" name="token" value="${esc(token)}">
+  <label><input type="checkbox" name="agree" required> I agree to the server rules</label>
+  ${TS_SITE ? `<div class="cf-turnstile" data-sitekey="${esc(TS_SITE)}" data-theme="dark"></div>` : ''}
+  <button type="submit">✅ Verify Me</button>
 </form>`));
   }
 
   if (req.method === 'POST') {
     const form = await readBody(req);
     const data = readToken(form.get('token'));
-    if (!data) return expired(res);
+    if (!data) return expiredR(res);
     if (!form.get('agree') || !(await passedCaptcha(form.get('cf-turnstile-response')))) {
-      return send(res, 400, message('❌ Not Finished', 'Go back, check the box, and complete the CAPTCHA muna.'));
+      return send(res, 400, msgPage('❌ Not Finished', 'Check the box and complete the CAPTCHA muna.'));
     }
-    const result = await grantVerify(data);
-    return send(res, result.ok ? 200 : 403, message(result.ok ? '✅ Success, Ayos!' : '❌ Not Verified', result.message));
+    const result = await grantVerify(data, null);
+    return send(res, result.ok ? 200 : 403, msgPage(
+      result.ok ? '✅ Success, Ayos!' : '❌ Not Verified',
+      result.message
+    ));
   }
 
-  send(res, 405, message('405', 'Not allowed, bawal.'));
+  send(res, 405, msgPage('405', 'Not allowed, bawal.'));
 }
 
-const web = http.createServer((req, res) => handleWeb(req, res).catch(err => {
-  console.error('[WEB ERROR]', err.message);
-  if (!res.headersSent) send(res, 500, message('❌ Something Went Wrong', 'Please try again later, saglit lang.'));
-}));
+const web = http.createServer((req, res) =>
+  handleWeb(req, res).catch(err => {
+    console.error('[WEB ERROR]', err.message);
+    if (!res.headersSent) send(res, 500, msgPage('❌ Something Went Wrong', 'Please try again later.'));
+  })
+);
 web.listen(PORT, () => console.log(`[WEB] Port ${PORT} | ${PUBLIC_URL || 'WALA PANG DOMAIN'}`));
 
 // ============================================================
@@ -894,7 +1048,7 @@ function addCmd(name, desc, run, build, perm) {
     .setDescription(desc)
     .setContexts(InteractionContextType.Guild);
   if (build) build(data);
-  if (perm) data.setDefaultMemberPermissions(perm);
+  if (perm)  data.setDefaultMemberPermissions(perm);
   commands.set(name, { data, run });
 }
 
@@ -907,7 +1061,7 @@ addCmd('setup-verify', 'Send the verification panel here', async i => {
     return reply(`${E.WRONG} Invalid File`, `${E.arrow} PNG, JPG, GIF, or WEBP lang po.`, RED);
   }
   await sendVerifyPanel(i.channel, image);
-  await reply(`${E.Good} Done Na`, `${E.arrow} The verify panel has been sent.`, GREEN);
+  await reply(`${E.Good} Done Na`, `${E.arrow} Verify panel sent! One click na lang para ma-verify.`, GREEN);
 }, c => c.addAttachmentOption(o => o.setName('image').setDescription('Optional image or GIF for the panel')),
 PermissionFlagsBits.Administrator);
 
@@ -915,10 +1069,10 @@ addCmd('raidmode', 'Toggle raid mode manually', async i => {
   const on = i.options.getString('action', true) === 'on';
   await i.deferReply({ flags: MessageFlags.Ephemeral });
   if (on) await startRaid(i.guild, `Manually enabled by ${i.user}`);
-  else await stopRaid(i.guild, `Turned off by ${i.user}.`);
+  else    await stopRaid(i.guild, `Turned off by ${i.user}.`);
   await i.editReply({ embeds: [secEmbed(
     on ? `${E.warning} Raid Mode ON` : `${E.Good} Raid Mode OFF`,
-    `${E.arrow} Raid mode is now **${on ? 'ON' : 'OFF'}** na.`,
+    `${E.arrow} Raid mode is now **${on ? 'ON' : 'OFF'}**.`,
     on ? RED : GREEN
   )] });
 }, c => c.addStringOption(o => o.setName('action').setDescription('on or off').setRequired(true)
@@ -926,18 +1080,20 @@ addCmd('raidmode', 'Toggle raid mode manually', async i => {
 PermissionFlagsBits.Administrator);
 
 addCmd('security-status', 'View the security status', async i => {
+  const oauthConfigured = !!(OAUTH_CLIENT_ID && OAUTH_CLIENT_SECRET);
   const embed = new EmbedBuilder()
     .setColor(PURPLE)
     .setTitle(`${E.Good} Security Status`)
     .addFields(
-      { name: `${E.warning} Raid Mode`, value: isRaid(i.guild.id) ? `${E.angry} LOCKDOWN` : `${E.Good} Normal`, inline: true },
-      { name: `${E.angry} Anti-Raid`,   value: `${E.Good} ${CONFIG.raid.joinThreshold} joins/${CONFIG.raid.joinWindow / 1000}s`, inline: true },
-      { name: `${E.WRONG} Anti-Nuke`,   value: i.guild.members.me?.permissions.has(PermissionFlagsBits.Administrator)
-        ? `${E.Good} Active` : `${E.warning} Bot is missing permissions`, inline: true },
-      { name: `${E.angry} Anti-Spam`,   value: `${E.Good} ${CONFIG.spam.maxMessages} msgs/${CONFIG.spam.timeWindow / 1000}s`, inline: true },
-      { name: `${E.arrow} Anti-Link`,   value: `${E.Good} Active`, inline: true },
-      { name: `${E.Good} Auto-Verify`,  value: VERIFY_ROLE ? `${E.Good} Configured` : `${E.WRONG} Not configured`, inline: true },
-      { name: `${E.weed} Monitored`,    value: `${E.arrow} ${spamMap.size} users`, inline: true },
+      { name: `${E.warning} Raid Mode`,   value: isRaid(i.guild.id) ? `${E.angry} LOCKDOWN` : `${E.Good} Normal`, inline: true },
+      { name: `${E.angry} Anti-Raid`,     value: `${E.Good} ${CONFIG.raid.joinThreshold} joins/${CONFIG.raid.joinWindow / 1000}s`, inline: true },
+      { name: `${E.WRONG} Anti-Nuke`,     value: i.guild.members.me?.permissions.has(PermissionFlagsBits.Administrator)
+        ? `${E.Good} Active` : `${E.warning} Missing permissions`, inline: true },
+      { name: `${E.angry} Anti-Spam`,     value: `${E.Good} ${CONFIG.spam.maxMessages} msgs/${CONFIG.spam.timeWindow / 1000}s`, inline: true },
+      { name: `${E.arrow} Anti-Link`,     value: `${E.Good} Active`, inline: true },
+      { name: `${E.Good} Auto-Verify`,    value: VERIFY_ROLE ? `${E.Good} Configured` : `${E.WRONG} Not configured`, inline: true },
+      { name: `${E.Good} OAuth2 Logging`, value: oauthConfigured ? `${E.Good} Enabled` : `${E.WRONG} Not configured`, inline: true },
+      { name: `${E.weed} Monitored`,      value: `${E.arrow} ${spamMap.size} users`, inline: true },
     )
     .setTimestamp();
   await i.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
@@ -946,14 +1102,10 @@ addCmd('security-status', 'View the security status', async i => {
 addCmd('unmute', 'Remove a user\'s timeout', async i => {
   const user   = i.options.getUser('user', true);
   const member = await i.guild.members.fetch(user.id).catch(() => null);
-  if (!member) return i.reply({ content: `${E.WRONG} User not found, wala siya.`, flags: MessageFlags.Ephemeral });
+  if (!member) return i.reply({ content: `${E.WRONG} User not found.`, flags: MessageFlags.Ephemeral });
   await member.timeout(null, `Manual unmute by ${i.user.tag}`);
   await i.reply({
-    embeds: [secEmbed(
-      `${E.Good} Unmuted`,
-      `${E.arrow} ${user} has been unmuted. Pwede na ulit mag-chat!`,
-      GREEN
-    )],
+    embeds: [secEmbed(`${E.Good} Unmuted`, `${E.arrow} ${user} has been unmuted. Pwede na ulit mag-chat!`, GREEN)],
     flags: MessageFlags.Ephemeral,
   });
 }, c => c.addUserOption(o => o.setName('user').setDescription('User to unmute').setRequired(true)),
@@ -970,6 +1122,9 @@ client.once(Events.ClientReady, async c => {
     console.log(`[SECURITY BOT] ${commands.size} commands registered.`);
   } catch (err) { console.error('[CMD ERROR]', err.message); }
   c.user.setPresence({ status: 'online', activities: [{ name: '⛉ Protecting the server', type: 3 }] });
+  if (!OAUTH_CLIENT_ID || !OAUTH_CLIENT_SECRET) {
+    console.warn('[OAUTH2] DISCORD_CLIENT_ID / DISCORD_CLIENT_SECRET not set. OAuth2 logging disabled.');
+  }
 });
 
 client.on(Events.MessageCreate, async message => {
@@ -1003,7 +1158,6 @@ client.on(Events.GuildMemberRemove, async member => {
   ).setThumbnail(member.user.displayAvatarURL()));
 });
 
-// Anti-Nuke watchers
 client.on(Events.GuildAuditLogEntryCreate, (entry, guild) => handleAuditEntry(entry, guild));
 client.on(Events.ChannelDelete, ch => {
   if (!ch.guild) return;
@@ -1022,7 +1176,7 @@ client.on(Events.InteractionCreate, async interaction => {
       await cmd.run(interaction);
     } catch (err) {
       console.error(`[CMD ERROR] /${interaction.commandName}:`, err.message);
-      const reply = { content: `${E.WRONG} Something went wrong, check the console.`, flags: MessageFlags.Ephemeral };
+      const reply = { content: `${E.WRONG} Something went wrong.`, flags: MessageFlags.Ephemeral };
       if (interaction.replied || interaction.deferred) await interaction.editReply(reply).catch(() => {});
       else await interaction.reply(reply).catch(() => {});
     }
