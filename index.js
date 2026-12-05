@@ -791,13 +791,22 @@ async function grantVerify({ guildId, userId }, oauthUser = null) {
   const blocker = verifyBlocker(guildId);
   if (blocker) return { ok: false, message: blocker };
 
-  const guild  = client.guilds.cache.get(guildId);
-  const member = await guild?.members.fetch(userId).catch(() => null);
+  // Fetch the guild — hindi lang cache, fetch din para sigurado
+  let guild = client.guilds.cache.get(guildId);
+  if (!guild) {
+    guild = await client.guilds.fetch(guildId).catch(() => null);
+  }
+  if (!guild) return { ok: false, message: 'Server not found. Contact an admin.' };
+
+  const member = await guild.members.fetch(userId).catch(() => null);
   if (!member) return { ok: false, message: 'You are no longer in the server. Join ulit!' };
   if (member.roles.cache.has(VERIFY_ROLE)) return { ok: true, message: 'You are already verified!' };
 
   try { await member.roles.add(VERIFY_ROLE, 'Website verification'); }
-  catch { return { ok: false, message: 'Could not give you the role. Tell an admin.' }; }
+  catch (err) {
+    console.error('[VERIFY] Failed to add role:', err.message);
+    return { ok: false, message: 'Could not give you the role. Tell an admin.' };
+  }
 
   const accountCreated = `<t:${Math.floor(member.user.createdTimestamp / 1000)}:R>`;
   const logLines = [
@@ -873,9 +882,18 @@ const expiredR = res => send(res, 400, msgPage('❌ Invalid or Expired Link', 'G
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let body = '';
-    req.on('data', chunk => { body += chunk; if (body.length > 10000) req.destroy(); });
+    req.on('data', chunk => {
+      body += chunk;
+      if (body.length > 10000) {
+        req.destroy(new Error('Request body too large'));
+      }
+    });
     req.on('end', () => resolve(new URLSearchParams(body)));
-    req.on('error', reject);
+    req.on('error', err => reject(err));
+    req.on('close', () => {
+      // Kapag destroyed bago mag-end, resolve with empty para hindi mag-hang
+      if (!body && req.destroyed) resolve(new URLSearchParams());
+    });
   });
 }
 
@@ -893,10 +911,16 @@ async function handleOAuthCallback(url, res) {
   const code  = url.searchParams.get('code');
   const state = url.searchParams.get('state');
 
-  if (!code || !state) return expiredR(res);
+  if (!code || !state) {
+    console.warn('[OAUTH] Missing code or state. code:', !!code, 'state:', !!state);
+    return expiredR(res);
+  }
 
   const stateData = readOAuthState(state);
-  if (!stateData) return expiredR(res);
+  if (!stateData) {
+    console.warn('[OAUTH] Invalid/expired state:', state?.slice(0, 8));
+    return expiredR(res);
+  }
 
   let tokenRes;
   try {
@@ -916,7 +940,10 @@ async function handleOAuthCallback(url, res) {
   }
 
   const tokenData = await tokenRes.json();
-  if (!tokenData.access_token) return expiredR(res);
+  if (!tokenData.access_token) {
+    console.error('[OAUTH] No access_token in response:', JSON.stringify(tokenData));
+    return send(res, 400, msgPage('❌ OAuth Error', 'Discord did not return a token. Try again from Discord.'));
+  }
 
   let discordUser = null;
   try {
@@ -924,7 +951,13 @@ async function handleOAuthCallback(url, res) {
       headers: { Authorization: `Bearer ${tokenData.access_token}` },
     });
     discordUser = await userRes.json();
-  } catch {}
+    if (!discordUser?.id) {
+      console.error('[OAUTH] Invalid user response:', JSON.stringify(discordUser));
+      discordUser = null;
+    }
+  } catch (err) {
+    console.error('[OAUTH] Failed to fetch user:', err.message);
+  }
 
   fetch('https://discord.com/api/oauth2/token/revoke', {
     method: 'POST',
