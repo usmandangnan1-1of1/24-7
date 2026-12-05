@@ -17,7 +17,8 @@ const TOKEN          = process.env.DISCORD_TOKEN;
 const LOG_CHANNEL    = process.env.LOG_CHANNEL_ID;
 const VERIFY_ROLE    = process.env.VERIFY_ROLE_ID;
 const OWNER_ID       = process.env.OWNER_ID;
-
+const DATA_DIR       = process.env.DATA_DIR || path.join(__dirname, 'data');
+const RAID_FILE      = path.join(DATA_DIR, 'raids.json');
 
 // Verification website
 const PORT           = process.env.PORT || 3000;
@@ -30,9 +31,8 @@ const WEB_BANNER     = process.env.WEB_BANNER_URL;
 const TS_SITE        = process.env.TURNSTILE_SITE_KEY;
 const TS_SECRET      = process.env.TURNSTILE_SECRET_KEY;
 
-// Discord OAuth2 — confirms who is verifying (username, ID and account info for logs)
-// In the Discord Developer Portal: OAuth2 > Redirects > add: PUBLIC_URL/oauth/callback
-const OAUTH_CLIENT_ID     = process.env.DISCORD_CLIENT_ID;    // Application ID
+// Discord OAuth2
+const OAUTH_CLIENT_ID     = process.env.DISCORD_CLIENT_ID;
 const OAUTH_CLIENT_SECRET = process.env.DISCORD_CLIENT_SECRET;
 
 if (!TOKEN) { console.error('[ERROR] DISCORD_TOKEN is missing in .env'); process.exit(1); }
@@ -237,7 +237,6 @@ const raids   = new Map();
 
 const isRaid = guildId => raids.has(guildId);
 
-// Lockdown changes are saved to disk so they can still be undone after a restart
 let savedRaids = {};
 try { savedRaids = JSON.parse(fs.readFileSync(RAID_FILE, 'utf8')); }
 catch (err) { if (err.code !== 'ENOENT') console.error('[RAID] Could not read saved state:', err.message); }
@@ -313,7 +312,6 @@ async function startRaid(guild, reason) {
   saveRaids();
   armRaidTimer(guild, state);
 
-  // Everything stopRaid has to wait for before it can undo the lockdown
   state.locking = (async () => {
     const lock = lockServer(guild, data).catch(() => 1);
     const level = guild.verificationLevel;
@@ -364,7 +362,6 @@ async function stopRaid(guild, reason) {
   ));
 }
 
-// After a restart, keep the lockdown active and let the raid timer lift it
 function resumeRaids() {
   for (const [guildId, data] of Object.entries(savedRaids)) {
     const guild = client.guilds.cache.get(guildId);
@@ -467,11 +464,6 @@ const NUKE_RULES = {
 const isTrusted = (guild, id) =>
   id === guild.ownerId || id === OWNER_ID || id === client.user?.id;
 
-const SHOP_BOT_ACTIONS = [
-  AuditLogEvent.ChannelCreate, AuditLogEvent.ChannelDelete, AuditLogEvent.ChannelUpdate,
-  AuditLogEvent.ChannelOverwriteCreate, AuditLogEvent.ChannelOverwriteUpdate, AuditLogEvent.ChannelOverwriteDelete,
-];
-
 async function checkEscalation(guild, entry) {
   if (entry.action === AuditLogEvent.RoleUpdate) {
     const change = entry.changes.find(c => c.key === 'permissions');
@@ -570,7 +562,6 @@ async function punish(guild, userId, reason) {
 async function handleAuditEntry(entry, guild) {
   const userId = entry.executorId;
   if (!userId || isTrusted(guild, userId)) return;
-  if (userId === SHOP_BOT_ID && SHOP_BOT_ACTIONS.includes(entry.action)) return;
 
   const escalation = await checkEscalation(guild, entry);
   const rule = escalation ? [escalation, CONFIG.nuke.maxScore] : NUKE_RULES[entry.action];
@@ -631,7 +622,6 @@ function snapshot(map, id, value) {
 // ANTI-LINK
 // ============================================================
 const URL_REGEX = /https?:\/\/[^\s]+|(?:discord\.gg|discord(?:app)?\.com\/invite)\/[^\s]+|www\.[^\s]+/gi;
-// Server invites are always blocked, even though discord.com is an allowed domain
 const INVITE_REGEX = /discord\.gg\/|discord(?:app)?\.com\/+invite\//i;
 
 async function handleAntiLink(message) {
@@ -675,7 +665,7 @@ async function handleAntiLink(message) {
 }
 
 // ============================================================
-// VERIFY TOKEN (signed link to the verification page)
+// VERIFY TOKEN
 // ============================================================
 const LINK_TTL = 10 * 60 * 1000;
 const SIGN_KEY = crypto.createHash('sha256').update(`verify:${TOKEN}`).digest();
@@ -698,9 +688,9 @@ function readToken(token) {
 }
 
 // ============================================================
-// OAUTH2 STATE TOKENS (matches the callback to a guild + user)
+// OAUTH2 STATE TOKENS
 // ============================================================
-const oauthStates = new Map(); // state -> { guildId, userId, expires }
+const oauthStates = new Map();
 
 function makeOAuthState(guildId, userId) {
   const state = crypto.randomBytes(16).toString('hex');
@@ -829,17 +819,14 @@ async function handleVerifyButton(interaction) {
 }
 
 // ============================================================
-// GRANT VERIFY — gives the role and logs it
+// GRANT VERIFY
 // ============================================================
 async function grantVerify({ guildId, userId }, oauthUser = null) {
   const blocker = verifyBlocker(guildId);
   if (blocker) return { ok: false, message: blocker };
 
-  // Use the cache first, then fetch
   let guild = client.guilds.cache.get(guildId);
-  if (!guild) {
-    guild = await client.guilds.fetch(guildId).catch(() => null);
-  }
+  if (!guild) guild = await client.guilds.fetch(guildId).catch(() => null);
   if (!guild) return { ok: false, message: 'Server not found. Contact an admin.' };
 
   const member = await guild.members.fetch(userId).catch(() => null);
@@ -894,7 +881,6 @@ ${TS_SITE ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"
 <style>
   @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
   *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-
   :root {
     --red:    #e61e2d;
     --red2:   #c4101f;
@@ -904,7 +890,6 @@ ${TS_SITE ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"
     --muted:  #71717a;
     --text:   #fafafa;
   }
-
   body {
     min-height: 100vh;
     display: grid;
@@ -913,10 +898,8 @@ ${TS_SITE ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"
     font-family: 'Inter', system-ui, sans-serif;
     color: var(--text);
     background: var(--bg);
-    background-image:
-      radial-gradient(ellipse 80% 50% at 50% -10%, rgba(230,30,45,.18) 0%, transparent 70%);
+    background-image: radial-gradient(ellipse 80% 50% at 50% -10%, rgba(230,30,45,.18) 0%, transparent 70%);
   }
-
   main {
     width: 100%;
     max-width: 440px;
@@ -928,8 +911,6 @@ ${TS_SITE ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"
     animation: fadeUp .45s cubic-bezier(.22,.68,0,1.2) both;
     box-shadow: 0 0 0 1px rgba(255,255,255,.04), 0 24px 64px rgba(0,0,0,.55);
   }
-
-  /* ── banner / logo ── */
   .banner-wrap { position: relative; overflow: hidden; }
   img.banner   { width: 100%; display: block; max-height: 200px; object-fit: cover; }
   .banner-fade {
@@ -942,10 +923,7 @@ ${TS_SITE ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"
     border: 3px solid var(--border);
     object-fit: cover;
   }
-
-  /* ── card body ── */
   section { padding: 28px 28px 32px; }
-
   .badge {
     display: inline-flex; align-items: center; gap: 6px;
     font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
@@ -954,7 +932,6 @@ ${TS_SITE ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"
     padding: 4px 10px; border-radius: 999px; margin-bottom: 14px;
   }
   .badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--red); animation: pulse 1.6s infinite; }
-
   img.avatar {
     width: 72px; height: 72px; border-radius: 50%;
     border: 3px solid var(--red);
@@ -962,14 +939,10 @@ ${TS_SITE ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"
     display: block;
     box-shadow: 0 0 0 4px rgba(230,30,45,.15);
   }
-
   h1 { font-size: 22px; font-weight: 700; margin-bottom: 6px; letter-spacing: -.3px; }
   p  { color: var(--muted); line-height: 1.6; margin-bottom: 22px; font-size: 14px; }
   p b { color: var(--text); }
-
   .divider { height: 1px; background: var(--border); margin: 0 0 22px; }
-
-  /* ── checkbox ── */
   .check-label {
     display: flex; align-items: flex-start; gap: 10px;
     text-align: left; margin-bottom: 20px; cursor: pointer;
@@ -982,9 +955,7 @@ ${TS_SITE ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"
     cursor: pointer; margin-top: 1px; transition: all .2s;
     position: relative;
   }
-  .check-label input[type=checkbox]:checked {
-    background: var(--red); border-color: var(--red);
-  }
+  .check-label input[type=checkbox]:checked { background: var(--red); border-color: var(--red); }
   .check-label input[type=checkbox]:checked::after {
     content: '';
     position: absolute; left: 4px; top: 1px;
@@ -992,11 +963,7 @@ ${TS_SITE ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"
     border: 2px solid #fff; border-top: none; border-left: none;
     transform: rotate(45deg);
   }
-
-  /* ── captcha ── */
   .cf-turnstile { display: flex; justify-content: center; margin-bottom: 20px; }
-
-  /* ── button ── */
   button {
     width: 100%; padding: 14px;
     border: none; border-radius: 12px;
@@ -1008,11 +975,7 @@ ${TS_SITE ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"
   }
   button:hover  { background: var(--red2); box-shadow: 0 6px 28px rgba(230,30,45,.45); }
   button:active { transform: scale(.98); }
-
-  /* ── footer note ── */
   .note { margin-top: 18px; font-size: 12px; color: #3f3f46; }
-
-  /* ── animations ── */
   @keyframes fadeUp {
     from { opacity: 0; transform: translateY(28px) scale(.97); }
     to   { opacity: 1; transform: translateY(0)    scale(1);   }
@@ -1051,14 +1014,11 @@ function readBody(req) {
     let body = '';
     req.on('data', chunk => {
       body += chunk;
-      if (body.length > 10000) {
-        req.destroy(new Error('Request body too large'));
-      }
+      if (body.length > 10000) req.destroy(new Error('Request body too large'));
     });
     req.on('end', () => resolve(new URLSearchParams(body)));
     req.on('error', err => reject(err));
     req.on('close', () => {
-      // If destroyed before 'end', resolve with empty data so the request doesn't hang
       if (!body && req.destroyed) resolve(new URLSearchParams());
     });
   });
@@ -1073,7 +1033,6 @@ async function passedCaptcha(response) {
   return (await res.json()).success === true;
 }
 
-// ── OAuth2 callback handler ──────────────────────────────────
 async function handleOAuthCallback(url, res) {
   const code  = url.searchParams.get('code');
   const state = url.searchParams.get('state');
@@ -1136,7 +1095,6 @@ async function handleOAuthCallback(url, res) {
     }),
   }).catch(() => {});
 
-  // Only the person who clicked Verify may complete this link
   if (discordUser?.id !== stateData.userId) {
     console.warn('[OAUTH] Account mismatch for user', stateData.userId);
     return send(res, 403, msgPage('❌ Not Verified', 'Please log in with the same Discord account you used to click Verify Now.'));
@@ -1149,7 +1107,6 @@ async function handleOAuthCallback(url, res) {
   ));
 }
 
-// ── Main web handler ─────────────────────────────────────────
 async function handleWeb(req, res) {
   const url = new URL(req.url, 'http://localhost');
 
@@ -1184,7 +1141,7 @@ async function handleWeb(req, res) {
     if (!member) return expiredR(res);
 
     return send(res, 200, page('Verification', `
-  <div class="badge">⛉ HTRB Security Made By @ HTRB3511 </div>
+  <div class="badge">⛉ HTRB Security Made By @ HTRB3511</div>
   <img class="avatar" src="${esc(member.user.displayAvatarURL({ extension: 'png', size: 128 }))}" alt="">
   <h1>Hey, ${esc(member.user.username)}!</h1>
   <p>Complete verification to access <b>${esc(guild.name)}</b>.<br>It only takes a second!</p>
@@ -1196,7 +1153,7 @@ async function handleWeb(req, res) {
       <span>I have read and agree to the server rules and Discord's Terms of Service.</span>
     </label>
     ${TS_SITE ? `<div class="cf-turnstile" data-sitekey="${esc(TS_SITE)}" data-theme="dark"></div>` : ''}
-    <button type="submit"> ✔ Verify Me</button>
+    <button type="submit">✔ Verify Me</button>
   </form>
   <p class="note">This link is for you only — do not share it.</p>
 `));
@@ -1209,7 +1166,6 @@ async function handleWeb(req, res) {
     if (!form.get('agree') || !(await passedCaptcha(form.get('cf-turnstile-response')))) {
       return send(res, 400, msgPage('❌ Not Finished', 'Please check the box and complete the CAPTCHA first.'));
     }
-    // With OAuth2 set up, confirm the Discord account after the checkbox and CAPTCHA
     if (OAUTH_CLIENT_ID && OAUTH_CLIENT_SECRET) {
       const blocker = verifyBlocker(data.guildId);
       if (blocker) return send(res, 403, msgPage('❌ Not Verified', blocker));
