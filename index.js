@@ -1330,6 +1330,27 @@ client.on(Events.GuildRoleDelete, role => {
   snapshot(deletedRoles, role.id, role);
 });
 
+client.on(Events.InteractionCreate, async interaction => {
+  try {
+    if (interaction.isChatInputCommand()) {
+      await commands.get(interaction.commandName)?.run(interaction);
+    } else if (interaction.isButton()) {
+      await handleVerifyButton(interaction);
+    }
+  } catch (err) {
+    console.error('[INTERACTION ERROR]', err);
+    const msg = {
+      content: `${E.WRONG} Something went wrong. Please try again.`,
+      flags: MessageFlags.Ephemeral,
+    };
+    if (interaction.deferred || interaction.replied) {
+      await interaction.followUp(msg).catch(() => {});
+    } else {
+      await interaction.reply(msg).catch(() => {});
+    }
+  }
+});
+
 client.login(TOKEN).catch(err => {
   console.error('[LOGIN ERROR]', err);
 });
