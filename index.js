@@ -4,10 +4,11 @@ const crypto = require('crypto');
 const fs     = require('fs');
 const path   = require('path');
 const {
-  Client, GatewayIntentBits, Events, EmbedBuilder, PermissionFlagsBits,
+  Client, GatewayIntentBits, Events, PermissionFlagsBits,
   ActionRowBuilder, ButtonBuilder, ButtonStyle, AuditLogEvent,
   MessageFlags, InteractionContextType, SlashCommandBuilder,
-  GuildVerificationLevel
+  GuildVerificationLevel,
+  ContainerBuilder, TextDisplayBuilder, SectionBuilder, ThumbnailBuilder, MediaGalleryBuilder
 } = require('discord.js');
 
 // ============================================================
@@ -117,26 +118,78 @@ const client = new Client({
 // ============================================================
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-const GREEN  = 0x22c55e;
-const RED    = 0xef4444;
-const YELLOW = 0xf59e0b;
-const PURPLE = 0x9333ea;
-const BLUE   = 0x3b82f6;
-const BRAND  = 0xe61e2d;
+// Colors are no longer displayed (Components V2 containers have no color strip).
+// They are kept only so the existing calls keep working.
+const GREEN  = 0;
+const RED    = 0;
+const YELLOW = 0;
+const PURPLE = 0;
+const BLUE   = 0;
+const BRAND  = 0;
 
-function secEmbed(title, desc, color = PURPLE) {
-  return new EmbedBuilder()
-    .setColor(color)
-    .setTitle(title)
-    .setDescription(desc)
-    .setTimestamp();
+// Card = simple description of a message. It is turned into a Components V2
+// container, which has no color strip on the side.
+class Card {
+  constructor(title, text) {
+    this.title = title;
+    this.text = text;
+    this.image = null;
+    this.thumb = null;
+    this.stamp = false;
+  }
+  setImage(url) { this.image = url; return this; }
+  setThumbnail(url) { this.thumb = url; return this; }
+  setTimestamp() { this.stamp = true; return this; }
 }
 
-async function sendLog(guild, embed) {
+function toContainer(card) {
+  const box = new ContainerBuilder();
+  const lines = [];
+  if (card.title) lines.push(`### ${card.title}`);
+  if (card.text) lines.push(card.text);
+  if (card.stamp) lines.push(`-# <t:${Math.floor(Date.now() / 1000)}:f>`);
+  const body = lines.join('\n') || '\u200b';
+
+  if (card.thumb) {
+    box.addSectionComponents(new SectionBuilder()
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(body))
+      .setThumbnailAccessory(new ThumbnailBuilder().setURL(card.thumb)));
+  } else {
+    box.addTextDisplayComponents(new TextDisplayBuilder().setContent(body));
+  }
+  if (card.image) {
+    box.addMediaGalleryComponents(new MediaGalleryBuilder().addItems({ media: { url: card.image } }));
+  }
+  return box;
+}
+
+// Payload for send / reply. Mentions inside the card never ping.
+function v2(card, { row, ephemeral = false, files } = {}) {
+  const box = toContainer(card);
+  if (row) box.addActionRowComponents(row);
+  const payload = {
+    components: [box],
+    flags: MessageFlags.IsComponentsV2 | (ephemeral ? MessageFlags.Ephemeral : 0),
+    allowedMentions: { parse: [] },
+  };
+  if (files) payload.files = files;
+  return payload;
+}
+
+// Payload for editReply (the flags were already set when replying/deferring)
+const edit = card => ({ components: [toContainer(card)] });
+
+const DEFER_FLAGS = MessageFlags.Ephemeral | MessageFlags.IsComponentsV2;
+
+function secEmbed(title, desc) {
+  return new Card(title, desc).setTimestamp();
+}
+
+async function sendLog(guild, card) {
   if (!LOG_CHANNEL) return;
   try {
     const ch = await guild.channels.fetch(LOG_CHANNEL).catch(() => null);
-    if (ch?.isTextBased()) await ch.send({ embeds: [embed] });
+    if (ch?.isTextBased()) await ch.send(v2(card));
   } catch {}
 }
 
@@ -223,8 +276,7 @@ async function handleAntiSpam(message) {
         `${E.arrow} **Action:** ${muted
           ? `Timeout (${CONFIG.spam.muteDuration / 60000} min)`
           : 'Could not timeout (check permissions)'}`,
-      ].join('\n'),
-      RED
+      ].join('\n')
     ).setThumbnail(message.author.displayAvatarURL()));
   }
 }
@@ -336,8 +388,7 @@ async function startRaid(guild, reason) {
       `${data.pausedInvites ? E.Good : E.WRONG} **Invites:** ${data.pausedInvites ? 'Paused' : 'Not changed'}`,
       `${failed ? E.WRONG : E.Good} **Channels:** ${failed ? `${failed} could not be locked (check permissions)` : 'Locked'}`,
       `${E.angry} **New joins:** ${CONFIG.raid.action.toUpperCase()}`,
-    ].join('\n'),
-    RED
+    ].join('\n')
   ));
 }
 
@@ -357,8 +408,7 @@ async function stopRaid(guild, reason) {
 
   await sendLog(guild, secEmbed(
     `${E.Good} Raid Mode OFF`,
-    `${E.arrow} ${reason}\n${E.Good} Lockdown lifted. Everything is back to normal.`,
-    GREEN
+    `${E.arrow} ${reason}\n${E.Good} Lockdown lifted. Everything is back to normal.`
   ));
 }
 
@@ -375,11 +425,10 @@ function resumeRaids() {
 
 async function removeRaider(member, reason) {
   const { guild } = member;
-  await member.send({ embeds: [secEmbed(
+  await member.send(v2(secEmbed(
     `${E.warning} ${guild.name} — Security`,
-    `${E.arrow} ${reason}\n${E.arrow} Please try again later. Sorry!`,
-    YELLOW
-  )] }).catch(() => {});
+    `${E.arrow} ${reason}\n${E.arrow} Please try again later. Sorry!`
+  ))).catch(() => {});
 
   const ban = CONFIG.raid.action === 'ban';
   let ok = true;
@@ -394,8 +443,7 @@ async function removeRaider(member, reason) {
       `${E.arrow} **User:** ${member.user.tag} (\`${member.id}\`)`,
       `${E.arrow} **Account Age:** <t:${Math.floor(member.user.createdTimestamp / 1000)}:R>`,
       `${E.warning} **Reason:** ${reason}`,
-    ].join('\n'),
-    ok ? YELLOW : RED
+    ].join('\n')
   ));
   return ok;
 }
@@ -597,7 +645,7 @@ async function handleAuditEntry(entry, guild) {
     if (await revert(guild, a.entry)) reverted++;
   }
 
-  const embed = secEmbed(
+  const card = secEmbed(
     `${E.warning} NUKE ATTEMPT BLOCKED`,
     [
       `${E.angry} **Suspect:** <@${userId}> (\`${userId}\`)`,
@@ -605,12 +653,11 @@ async function handleAuditEntry(entry, guild) {
       result,
       `${E.Good} **Restored:** ${reverted} of ${list.length} actions`,
       `${E.warning} Review the server right away!`,
-    ].join('\n'),
-    RED
+    ].join('\n')
   );
-  await sendLog(guild, embed);
+  await sendLog(guild, card);
   const owner = await guild.fetchOwner().catch(() => null);
-  await owner?.send({ embeds: [embed] }).catch(() => {});
+  await owner?.send(v2(card)).catch(() => {});
 }
 
 function snapshot(map, id, value) {
@@ -659,8 +706,7 @@ async function handleAntiLink(message) {
       `${E.arrow} **Channel:** ${message.channel}`,
       `${E.arrow} **Link(s):** ${matches.slice(0, 3).join(', ')}`,
       `${E.warning} **Action:** Message deleted + 2 min timeout`,
-    ].join('\n'),
-    YELLOW
+    ].join('\n')
   ).setThumbnail(message.author.displayAvatarURL()));
 }
 
@@ -722,24 +768,22 @@ function verifyBlocker(guildId) {
 
 async function sendVerifyPanel(channel, image) {
   const role = VERIFY_ROLE ? `<@&${VERIFY_ROLE}>` : '**Verify**';
-  const embed = new EmbedBuilder()
-    .setColor(BRAND)
-    .setTitle(`${E.Good} Verification`)
-    .setDescription(
-      `${E.arrow} Click the button below to get the ${role} role.\n` +
-      `${E.warning} Press **Verify Now** to start.`
-    );
+  const card = new Card(
+    `${E.Good} Verification`,
+    `${E.arrow} Click the button below to get the ${role} role.\n` +
+    `${E.warning} Press **Verify Now** to start.`
+  );
 
   const files = [];
   if (image) {
     const name = `panel.${image.contentType.split('/')[1].split(/[+;]/)[0]}`;
     files.push({ attachment: image.url, name });
-    embed.setImage(`attachment://${name}`);
+    card.setImage(`attachment://${name}`);
   } else if (IMAGE_URL) {
-    embed.setImage(IMAGE_URL);
+    card.setImage(IMAGE_URL);
   } else if (fs.existsSync(LOGO)) {
     files.push({ attachment: LOGO, name: 'logo.png' });
-    embed.setImage('attachment://logo.png');
+    card.setImage('attachment://logo.png');
   }
 
   const row = new ActionRowBuilder().addComponents(
@@ -759,31 +803,31 @@ async function sendVerifyPanel(channel, image) {
     )
   );
 
-  await channel.send({ embeds: [embed], components: [row], files });
+  await channel.send(v2(card, { row, files }));
 }
 
 async function handleVerifyButton(interaction) {
   if (interaction.customId === 'sec_verify') {
     const blocker = verifyBlocker(interaction.guild.id);
     if (blocker) {
-      return interaction.reply({
-        embeds: [secEmbed(`${E.warning} Not Available`, `${E.arrow} ${blocker}`, RED)],
-        flags: MessageFlags.Ephemeral,
-      });
+      return interaction.reply(v2(
+        secEmbed(`${E.warning} Not Available`, `${E.arrow} ${blocker}`),
+        { ephemeral: true }
+      ));
     }
 
     if (interaction.member.roles.cache.has(VERIFY_ROLE)) {
-      return interaction.reply({
-        embeds: [secEmbed(`${E.Good} Already Verified`, `${E.arrow} You're all set!`, GREEN)],
-        flags: MessageFlags.Ephemeral,
-      });
+      return interaction.reply(v2(
+        secEmbed(`${E.Good} Already Verified`, `${E.arrow} You're all set!`),
+        { ephemeral: true }
+      ));
     }
 
     if (!PUBLIC_URL) {
-      return interaction.reply({
-        embeds: [secEmbed(`${E.WRONG} No Website Yet`, `${E.arrow} Domain not set up. Tell an admin.`, RED)],
-        flags: MessageFlags.Ephemeral,
-      });
+      return interaction.reply(v2(
+        secEmbed(`${E.WRONG} No Website Yet`, `${E.arrow} Domain not set up. Tell an admin.`),
+        { ephemeral: true }
+      ));
     }
 
     const verifyUrl = `${PUBLIC_URL}/verify?token=${makeToken(interaction.guild.id, interaction.user.id)}`;
@@ -793,16 +837,15 @@ async function handleVerifyButton(interaction) {
       .setStyle(ButtonStyle.Link)
       .setURL(verifyUrl);
 
-    return interaction.reply({
-      content: `> ${E.arrow} Click the button to open the verification page. This link is only for you.`,
-      components: [new ActionRowBuilder().addComponents(linkBtn)],
-      flags: MessageFlags.Ephemeral,
-    });
+    return interaction.reply(v2(
+      new Card(null, `${E.arrow} Click the button to open the verification page. This link is only for you.`),
+      { row: new ActionRowBuilder().addComponents(linkBtn), ephemeral: true }
+    ));
   }
 
   if (interaction.customId === 'sec_rules') {
-    return interaction.reply({
-      embeds: [secEmbed(
+    return interaction.reply(v2(
+      secEmbed(
         `${E.warning} Server Rules`,
         [
           `${E.arrow} 1. Be respectful to everyone.`,
@@ -810,11 +853,10 @@ async function handleVerifyButton(interaction) {
           `${E.arrow} 3. No unsolicited links or ads.`,
           `${E.arrow} 4. Follow the Discord Terms of Service.`,
           `${E.arrow} 5. Cooperate with the staff.`,
-        ].join('\n'),
-        BLUE
-      )],
-      flags: MessageFlags.Ephemeral,
-    });
+        ].join('\n')
+      ),
+      { ephemeral: true }
+    ));
   }
 }
 
@@ -859,8 +901,7 @@ async function grantVerify({ guildId, userId }, oauthUser = null) {
 
   await sendLog(guild, secEmbed(
     `${E.Good} Member Verified`,
-    logLines.join('\n'),
-    GREEN
+    logLines.join('\n')
   ).setThumbnail(member.user.displayAvatarURL()));
 
   return { ok: true, message: 'You are verified! You can go back to Discord. 🎉' };
@@ -1215,49 +1256,44 @@ function addCmd(name, desc, run, build, perm) {
 
 addCmd('setup-verify', 'Send the verification panel here', async i => {
   const image = i.options.getAttachment('image');
-  const reply = (title, desc, color) => i.editReply({ embeds: [secEmbed(title, desc, color)] });
-  await i.deferReply({ flags: MessageFlags.Ephemeral });
+  const reply = (title, desc) => i.editReply(edit(secEmbed(title, desc)));
+  await i.deferReply({ flags: DEFER_FLAGS });
 
   if (image && !/^image\/(png|jpe?g|gif|webp)/.test(image.contentType || '')) {
-    return reply(`${E.WRONG} Invalid File`, `${E.arrow} Only PNG, JPG, GIF or WEBP is allowed.`, RED);
+    return reply(`${E.WRONG} Invalid File`, `${E.arrow} Only PNG, JPG, GIF or WEBP is allowed.`);
   }
   await sendVerifyPanel(i.channel, image);
-  await reply(`${E.Good} Done`, `${E.arrow} Verify panel sent!`, GREEN);
+  await reply(`${E.Good} Done`, `${E.arrow} Verify panel sent!`);
 }, c => c.addAttachmentOption(o => o.setName('image').setDescription('Optional image or GIF for the panel')),
 PermissionFlagsBits.Administrator);
 
 addCmd('raidmode', 'Toggle raid mode manually', async i => {
   const on = i.options.getString('action', true) === 'on';
-  await i.deferReply({ flags: MessageFlags.Ephemeral });
+  await i.deferReply({ flags: DEFER_FLAGS });
   if (on) await startRaid(i.guild, `Manually enabled by ${i.user}`);
   else    await stopRaid(i.guild, `Turned off by ${i.user}.`);
-  await i.editReply({ embeds: [secEmbed(
+  await i.editReply(edit(secEmbed(
     on ? `${E.warning} Raid Mode ON` : `${E.Good} Raid Mode OFF`,
-    `${E.arrow} Raid mode is now **${on ? 'ON' : 'OFF'}**.`,
-    on ? RED : GREEN
-  )] });
+    `${E.arrow} Raid mode is now **${on ? 'ON' : 'OFF'}**.`
+  )));
 }, c => c.addStringOption(o => o.setName('action').setDescription('on or off').setRequired(true)
   .addChoices({ name: 'On', value: 'on' }, { name: 'Off', value: 'off' })),
 PermissionFlagsBits.Administrator);
 
 addCmd('security-status', 'View the security status', async i => {
   const oauthConfigured = !!(OAUTH_CLIENT_ID && OAUTH_CLIENT_SECRET);
-  const embed = new EmbedBuilder()
-    .setColor(PURPLE)
-    .setTitle(`${E.Good} Security Status`)
-    .addFields(
-      { name: `${E.warning} Raid Mode`,   value: isRaid(i.guild.id) ? `${E.angry} LOCKDOWN` : `${E.Good} Normal`, inline: true },
-      { name: `${E.angry} Anti-Raid`,     value: `${E.Good} ${CONFIG.raid.joinThreshold} joins/${CONFIG.raid.joinWindow / 1000}s`, inline: true },
-      { name: `${E.WRONG} Anti-Nuke`,     value: i.guild.members.me?.permissions.has(PermissionFlagsBits.Administrator)
-        ? `${E.Good} Active` : `${E.warning} Missing permissions`, inline: true },
-      { name: `${E.angry} Anti-Spam`,     value: `${E.Good} ${CONFIG.spam.maxMessages} msgs/${CONFIG.spam.timeWindow / 1000}s`, inline: true },
-      { name: `${E.arrow} Anti-Link`,     value: `${E.Good} Active`, inline: true },
-      { name: `${E.Good} Auto-Verify`,    value: VERIFY_ROLE ? `${E.Good} Configured` : `${E.WRONG} Not configured`, inline: true },
-      { name: `${E.Good} OAuth2 Logging`, value: oauthConfigured ? `${E.Good} Enabled` : `${E.WRONG} Not configured`, inline: true },
-      { name: `${E.weed} Monitored`,      value: `${E.arrow} ${spamMap.size} users`, inline: true },
-    )
-    .setTimestamp();
-  await i.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+  const card = secEmbed(`${E.Good} Security Status`, [
+    `${E.warning} **Raid Mode:** ${isRaid(i.guild.id) ? `${E.angry} LOCKDOWN` : `${E.Good} Normal`}`,
+    `${E.angry} **Anti-Raid:** ${E.Good} ${CONFIG.raid.joinThreshold} joins/${CONFIG.raid.joinWindow / 1000}s`,
+    `${E.WRONG} **Anti-Nuke:** ${i.guild.members.me?.permissions.has(PermissionFlagsBits.Administrator)
+      ? `${E.Good} Active` : `${E.warning} Missing permissions`}`,
+    `${E.angry} **Anti-Spam:** ${E.Good} ${CONFIG.spam.maxMessages} msgs/${CONFIG.spam.timeWindow / 1000}s`,
+    `${E.arrow} **Anti-Link:** ${E.Good} Active`,
+    `${E.Good} **Auto-Verify:** ${VERIFY_ROLE ? `${E.Good} Configured` : `${E.WRONG} Not configured`}`,
+    `${E.Good} **OAuth2 Logging:** ${oauthConfigured ? `${E.Good} Enabled` : `${E.WRONG} Not configured`}`,
+    `${E.weed} **Monitored:** ${E.arrow} ${spamMap.size} users`,
+  ].join('\n'));
+  await i.reply(v2(card, { ephemeral: true }));
 }, null, PermissionFlagsBits.ManageGuild);
 
 addCmd('unmute', 'Remove a user\'s timeout', async i => {
@@ -1265,10 +1301,10 @@ addCmd('unmute', 'Remove a user\'s timeout', async i => {
   const member = await i.guild.members.fetch(user.id).catch(() => null);
   if (!member) return i.reply({ content: `${E.WRONG} User not found.`, flags: MessageFlags.Ephemeral });
   await member.timeout(null, `Manual unmute by ${i.user.tag}`);
-  await i.reply({
-    embeds: [secEmbed(`${E.Good} Unmuted`, `${E.arrow} ${user} has been unmuted and can chat again.`, GREEN)],
-    flags: MessageFlags.Ephemeral,
-  });
+  await i.reply(v2(
+    secEmbed(`${E.Good} Unmuted`, `${E.arrow} ${user} has been unmuted and can chat again.`),
+    { ephemeral: true }
+  ));
 }, c => c.addUserOption(o => o.setName('user').setDescription('User to unmute').setRequired(true)),
 PermissionFlagsBits.ModerateMembers);
 
@@ -1304,8 +1340,7 @@ client.on(Events.GuildMemberAdd, async member => {
       `${E.arrow} **User:** ${member.user.tag} (\`${member.id}\`)`,
       `${E.arrow} **Account Created:** <t:${Math.floor(member.user.createdTimestamp / 1000)}:R>`,
       `${E.arrow} **Member #:** ${member.guild.memberCount}`,
-    ].join('\n'),
-    BLUE
+    ].join('\n')
   ).setThumbnail(member.user.displayAvatarURL()));
 });
 
@@ -1315,8 +1350,7 @@ client.on(Events.GuildMemberRemove, async member => {
     [
       `${E.arrow} **User:** ${member.user.tag} (\`${member.id}\`)`,
       `${E.arrow} **Joined:** ${member.joinedAt ? `<t:${Math.floor(member.joinedTimestamp / 1000)}:R>` : 'Unknown'}`,
-    ].join('\n'),
-    YELLOW
+    ].join('\n')
   ).setThumbnail(member.user.displayAvatarURL()));
 });
 
