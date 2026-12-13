@@ -1068,121 +1068,133 @@ function page(title, body) {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
 <title>${esc(title)}</title>
 ${TS_SITE ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>' : ''}
 <style>
-  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+  @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@700;900&family=Rajdhani:wght@500;600;700&display=swap');
+  @property --spin { syntax: '<angle>'; initial-value: 0deg; inherits: false; }
   *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-  :root {
-    --red:    #e61e2d;
-    --red2:   #c4101f;
-    --bg:     #0a0a0b;
-    --card:   #111114;
-    --border: #1f1f24;
-    --muted:  #71717a;
-    --text:   #fafafa;
-  }
+  :root { --red: #ff1f3d; --red-dim: #8f0618; --text: #f4f4f5; --muted: #9a9aa5; }
   body {
-    min-height: 100vh;
-    display: grid;
-    place-items: center;
-    padding: 20px 16px;
-    font-family: 'Inter', system-ui, sans-serif;
-    color: var(--text);
-    background: var(--bg);
-    background-image: radial-gradient(ellipse 80% 50% at 50% -10%, rgba(230,30,45,.18) 0%, transparent 70%);
+    min-height: 100vh; min-height: 100dvh;
+    display: flex; padding: 28px 16px; overflow-x: hidden;
+    font-family: 'Rajdhani', system-ui, sans-serif; font-weight: 500;
+    color: var(--text); background: #000;
   }
+  /* moving red grid + glow */
+  body::before {
+    content: ''; position: fixed; inset: -44px; z-index: -2;
+    background-image:
+      linear-gradient(rgba(255,31,61,.13) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255,31,61,.13) 1px, transparent 1px);
+    background-size: 44px 44px;
+    -webkit-mask-image: radial-gradient(circle at 50% 40%, #000 0%, transparent 70%);
+            mask-image: radial-gradient(circle at 50% 40%, #000 0%, transparent 70%);
+    animation: grid 4s linear infinite;
+  }
+  body::after {
+    content: ''; position: fixed; inset: 0; z-index: -1;
+    background: radial-gradient(ellipse 60% 40% at 50% 0%, rgba(255,31,61,.28), transparent 70%),
+                radial-gradient(ellipse 50% 30% at 50% 100%, rgba(255,31,61,.14), transparent 70%);
+  }
+  /* card with rotating neon border */
   main {
-    width: 100%;
-    max-width: 440px;
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 20px;
-    overflow: hidden;
-    text-align: center;
-    animation: fadeUp .45s cubic-bezier(.22,.68,0,1.2) both;
-    box-shadow: 0 0 0 1px rgba(255,255,255,.04), 0 24px 64px rgba(0,0,0,.55);
+    width: 100%; max-width: 440px; margin: auto; position: relative;
+    padding: 2px; border-radius: 22px;
+    background: conic-gradient(from var(--spin), #26070c 0 55%, var(--red) 72%, #fff 75%, var(--red) 78%, #26070c 95%);
+    box-shadow: 0 0 45px rgba(255,31,61,.25), 0 30px 80px #000;
+    animation: spin 4s linear infinite, rise .6s ease both;
+  }
+  .panel {
+    border-radius: 20px; overflow: hidden; text-align: center;
+    background: linear-gradient(180deg, #0c0c0f, #050506 60%);
   }
   .banner-wrap { position: relative; overflow: hidden; }
-  img.banner   { width: 100%; display: block; max-height: 200px; object-fit: cover; }
-  .banner-fade {
-    position: absolute; inset: auto 0 0 0; height: 60%;
-    background: linear-gradient(to bottom, transparent, var(--card));
-  }
+  img.banner { width: 100%; display: block; max-height: 200px; object-fit: cover; }
+  .banner-fade { position: absolute; inset: 0;
+    background: repeating-linear-gradient(0deg, rgba(0,0,0,.22) 0 1px, transparent 1px 4px),
+                linear-gradient(transparent 45%, #0a0a0d); }
   img.logo {
-    width: 120px; height: 120px; border-radius: 50%;
+    width: 112px; height: 112px; border-radius: 50%; object-fit: cover;
     display: block; margin: 28px auto 0;
-    border: 3px solid var(--border);
-    object-fit: cover;
+    border: 2px solid var(--red); box-shadow: 0 0 28px rgba(255,31,61,.55);
   }
-  section { padding: 28px 28px 32px; }
+  section { padding: 24px 26px 28px; }
   .badge {
-    display: inline-flex; align-items: center; gap: 6px;
-    font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
-    color: var(--red); background: rgba(230,30,45,.12);
-    border: 1px solid rgba(230,30,45,.25);
-    padding: 4px 10px; border-radius: 999px; margin-bottom: 14px;
+    display: inline-flex; align-items: center; gap: 8px; margin-bottom: 18px;
+    padding: 6px 14px; border-radius: 6px;
+    font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+    color: #ff6b7e; background: rgba(255,31,61,.08); border: 1px solid rgba(255,31,61,.4);
   }
-  .badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--red); animation: pulse 1.6s infinite; }
+  .badge::before { content: ''; width: 7px; height: 7px; border-radius: 50%;
+    background: var(--red); box-shadow: 0 0 10px var(--red); animation: blink 1.4s infinite; }
   img.avatar {
-    width: 72px; height: 72px; border-radius: 50%;
-    border: 3px solid var(--red);
-    margin: 0 auto 14px;
-    display: block;
-    box-shadow: 0 0 0 4px rgba(230,30,45,.15);
+    width: 92px; height: 92px; border-radius: 50%; display: block; margin: 0 auto 16px;
+    padding: 4px; border: 2px solid var(--red);
+    animation: glow 2.2s ease-in-out infinite;
   }
-  h1 { font-size: 22px; font-weight: 700; margin-bottom: 6px; letter-spacing: -.3px; }
-  p  { color: var(--muted); line-height: 1.6; margin-bottom: 22px; font-size: 14px; }
-  p b { color: var(--text); }
-  .divider { height: 1px; background: var(--border); margin: 0 0 22px; }
+  h1 {
+    font-family: 'Orbitron', 'Rajdhani', sans-serif; font-weight: 900;
+    font-size: 22px; line-height: 1.35; letter-spacing: .03em; text-transform: uppercase;
+    margin-bottom: 10px; overflow-wrap: anywhere;
+    text-shadow: 0 0 18px rgba(255,31,61,.75);
+  }
+  p { color: var(--muted); font-size: 16px; line-height: 1.55; margin-bottom: 20px; }
+  p b { color: #ff4d63; }
+  .divider { height: 1px; margin-bottom: 20px;
+    background: linear-gradient(90deg, transparent, var(--red), transparent); }
   .check-label {
-    display: flex; align-items: flex-start; gap: 10px;
-    text-align: left; margin-bottom: 20px; cursor: pointer;
-    font-size: 13px; color: var(--muted); line-height: 1.5;
+    display: flex; align-items: flex-start; gap: 12px; text-align: left; cursor: pointer;
+    margin-bottom: 18px; padding: 13px 14px; border-radius: 10px;
+    font-size: 15px; line-height: 1.4; color: #c9c9d1;
+    background: #0e0e12; border: 1px solid #24242b; transition: border-color .2s, box-shadow .2s;
   }
-  .check-label input[type=checkbox] {
-    appearance: none; -webkit-appearance: none;
-    width: 18px; height: 18px; min-width: 18px; border-radius: 5px;
-    border: 2px solid var(--border); background: transparent;
-    cursor: pointer; margin-top: 1px; transition: all .2s;
-    position: relative;
+  .check-label:hover, .check-label:focus-within { border-color: var(--red); box-shadow: 0 0 16px rgba(255,31,61,.2); }
+  .check-label input {
+    appearance: none; -webkit-appearance: none; cursor: pointer;
+    width: 20px; height: 20px; min-width: 20px; margin-top: 1px; position: relative;
+    border: 2px solid #4a4a55; border-radius: 5px; transition: .2s;
   }
-  .check-label input[type=checkbox]:checked { background: var(--red); border-color: var(--red); }
-  .check-label input[type=checkbox]:checked::after {
-    content: '';
-    position: absolute; left: 4px; top: 1px;
-    width: 6px; height: 10px;
-    border: 2px solid #fff; border-top: none; border-left: none;
-    transform: rotate(45deg);
+  .check-label input:checked { background: var(--red); border-color: var(--red); box-shadow: 0 0 12px var(--red); }
+  .check-label input:checked::after {
+    content: ''; position: absolute; left: 5px; top: 1px; width: 6px; height: 11px;
+    border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg);
   }
-  .cf-turnstile { display: flex; justify-content: center; margin-bottom: 20px; }
+  .cf-turnstile { display: flex; justify-content: center; margin-bottom: 18px; }
   button {
-    width: 100%; padding: 14px;
-    border: none; border-radius: 12px;
-    background: var(--red);
-    color: #fff; font-size: 15px; font-weight: 700;
-    cursor: pointer; letter-spacing: -.1px;
-    transition: background .18s, transform .12s, box-shadow .18s;
-    box-shadow: 0 4px 20px rgba(230,30,45,.35);
+    width: 100%; padding: 15px; position: relative; overflow: hidden; cursor: pointer;
+    font-family: 'Orbitron', 'Rajdhani', sans-serif; font-size: 14px; font-weight: 700;
+    letter-spacing: .16em; text-transform: uppercase; color: #fff;
+    border: 1px solid #ff5a6e; border-radius: 10px;
+    background: linear-gradient(135deg, var(--red), var(--red-dim));
+    box-shadow: 0 0 24px rgba(255,31,61,.45); transition: box-shadow .2s, transform .12s;
   }
-  button:hover  { background: var(--red2); box-shadow: 0 6px 28px rgba(230,30,45,.45); }
+  button::after {
+    content: ''; position: absolute; top: 0; bottom: 0; width: 40%; left: -60%;
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,.35), transparent);
+    transform: skewX(-20deg); animation: shine 2.8s ease-in-out infinite;
+  }
+  button:hover { box-shadow: 0 0 40px rgba(255,31,61,.8); transform: translateY(-2px); }
   button:active { transform: scale(.98); }
-  .note { margin-top: 18px; font-size: 12px; color: #3f3f46; }
-  @keyframes fadeUp {
-    from { opacity: 0; transform: translateY(28px) scale(.97); }
-    to   { opacity: 1; transform: translateY(0)    scale(1);   }
-  }
-  @keyframes pulse {
-    0%, 100% { opacity: 1; }
-    50%       { opacity: .35; }
-  }
-</style></head><body><main>
+  button:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+  p.note { margin: 16px 0 0; font-size: 13px; color: #6b6b76; letter-spacing: .04em; }
+  section > p:last-child { margin-bottom: 0; }
+  @keyframes spin  { to { --spin: 360deg; } }
+  @keyframes grid  { to { transform: translateY(44px); } }
+  @keyframes rise  { from { opacity: 0; transform: translateY(26px) scale(.97); } }
+  @keyframes blink { 50% { opacity: .25; } }
+  @keyframes glow  { 0%, 100% { box-shadow: 0 0 12px rgba(255,31,61,.45); }
+                     50%      { box-shadow: 0 0 32px rgba(255,31,61,.95); } }
+  @keyframes shine { 55%, 100% { left: 130%; } }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; } }
+</style></head><body><main><div class="panel">
 ${banner
   ? `<div class="banner-wrap"><img class="banner" src="${esc(banner)}" alt=""><div class="banner-fade"></div></div>`
   : image
     ? `<img class="logo" src="${esc(image)}" alt="">`
     : ''}
-<section>${body}</section></main></body></html>`;
+<section>${body}</section></div></main></body></html>`;
 }
 
 function send(res, status, html) {
@@ -1333,7 +1345,7 @@ async function handleWeb(req, res) {
     if (!member) return expiredR(res);
 
     return send(res, 200, page('Verification', `
-  <div class="badge">⛉ HTRB Security Made By @ HTRB3511</div>
+  <div class="badge">⛉ KuyaGuard Made By @ HTRB3511</div>
   <img class="avatar" src="${esc(member.user.displayAvatarURL({ extension: 'png', size: 128 }))}" alt="">
   <h1>Hey, ${esc(member.user.username)}!</h1>
   <p>Complete verification to access <b>${esc(guild.name)}</b>.<br>It only takes a second!</p>
