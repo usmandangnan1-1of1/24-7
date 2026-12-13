@@ -154,6 +154,8 @@ catch (err) {
   }
 }
 
+console.log(`[CONFIG] ${GCONF_FILE} | ${Object.keys(store).length ? `loaded settings for ${Object.keys(store).length} server(s)` : 'NO SAVED SETTINGS (new install, or the data folder was wiped)'}`);
+
 function saveStore() {
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -251,17 +253,36 @@ function secEmbed(title, desc) {
 }
 
 // type: 'general' (LOG_CHANNEL), 'nuke' (antinukelog, falls back to LOG_CHANNEL),
-//       'vc' and 'msg' (only sent when their channel was set with /setvclog or /setmsglog)
+//       'vc' and 'msg' (only sent when a channel is set or auto-detected)
+
+// Order: /set command -> .env -> a PRIVATE channel with the usual name.
+// g.logs[type] === false means the owner turned it off.
+const LOG_DEFAULTS = {
+  nuke: { env: 'NUKE_LOG_CHANNEL_ID', name: 'antinuke-log' },
+  vc:   { env: 'VC_LOG_CHANNEL_ID',   name: 'voice-log' },
+  msg:  { env: 'MSG_LOG_CHANNEL_ID',  name: 'message-log' },
+};
+function logChannelId(guild, type) {
+  const saved = cfg(guild.id).logs[type];
+  if (saved === false) return null;
+  if (saved) return saved;
+  const d = LOG_DEFAULTS[type];
+  const fromEnv = process.env[d.env];
+  if (fromEnv && guild.channels.cache.has(fromEnv)) return fromEnv;
+  const found = guild.channels.cache.find(c => c.type === ChannelType.GuildText && c.name === d.name
+    && !c.permissionsFor(guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel));
+  return found?.id ?? null;
+}
 async function sendLog(guild, card, type = 'general') {
-  const g = cfg(guild.id);
   const channelId = type === 'vc' || type === 'msg'
-    ? g.logs[type]
-    : (type === 'nuke' ? g.logs.nuke : null) || LOG_CHANNEL;
+    ? logChannelId(guild, type)
+    : (type === 'nuke' ? logChannelId(guild, 'nuke') : null) || LOG_CHANNEL;
   if (!channelId) return;
   try {
     const ch = await guild.channels.fetch(channelId).catch(() => null);
     if (ch?.isTextBased()) await ch.send(v2(card));
-  } catch {}
+    else console.warn(`[LOG:${type}] Cannot open channel ${channelId} (deleted, or the bot cannot view it)`);
+  } catch (err) { console.error(`[LOG:${type}] Could not send:`, err.message); }
 }
 
 // Anyone who is trusted can never be punished by Anti-Nuke / Anti-Raid
@@ -337,7 +358,7 @@ async function handleAntiSpam(message) {
     const toDelete = entry.messages.filter(
       m => m.deletable && now - m.createdTimestamp < 14 * 24 * 60 * 60 * 1000
     );
-    if (toDelete.length) await message.channel.bulkDelete(toDelete, true).catch(() => {});
+    for (const m of toDelete) await m.delete().catch(() => {});
 
     const muted = await timeoutUser(
       member,
@@ -434,12 +455,17 @@ async function unlockServer(guild, data) {
 
 function armRaidTimer(guild, state) {
   clearTimeout(state.timer);
+  if (state.data.manual) return;   // /raidmode on stays until /raidmode off
   state.timer = setTimeout(() => stopRaid(guild, 'No new mass joins. The server is safe.'), CONFIG.raid.duration);
 }
 
-async function startRaid(guild, reason) {
-  if (isRaid(guild.id)) return;
-  const data = { oldLevel: null, pausedInvites: false, roles: [], channels: [] };
+async function startRaid(guild, reason, manual = false) {
+  if (isRaid(guild.id)) {
+    const current = raids.get(guild.id);
+    if (manual) { current.data.manual = true; clearTimeout(current.timer); saveRaids(); }
+    return;
+  }
+  const data = { oldLevel: null, pausedInvites: false, roles: [], channels: [], manual };
   const state = { timer: null, data, locking: null };
   raids.set(guild.id, state);
   savedRaids[guild.id] = data;
@@ -549,12 +575,13 @@ async function handleAntiRaid(member) {
   if (joins.length >= CONFIG.raid.joinThreshold) {
     joinMap.set(guild.id, []);
     await startRaid(guild, `${joins.length} joins within ${CONFIG.raid.joinWindow / 1000}s`);
-    const results = await Promise.all(joins.map(j => removeRaider(j.member, 'Part of a mass join.')));
+    const results = await Promise.all(joins.filter(j => !j.removed).map(j => removeRaider(j.member, 'Part of a mass join.')));
     return results[results.length - 1];
   }
 
   const ageDays = (now - member.user.createdTimestamp) / 86400000;
   if (ageDays < CONFIG.raid.minAccountAgeDays) {
+    joins[joins.length - 1].removed = true;
     return removeRaider(member, `Your account is too new (less than ${CONFIG.raid.minAccountAgeDays} days old).`);
   }
   return false;
@@ -817,7 +844,7 @@ function snapshot(map, id, value) {
 // ============================================================
 // ANTI-LINK
 // ============================================================
-const URL_REGEX = /https?:\/\/[^\s]+|(?:discord\.gg|discord(?:app)?\.com\/invite)\/[^\s]+|www\.[^\s]+/gi;
+const URL_REGEX = /https?:\/\/[^\s<>|()\[\]`*~"]+|(?:discord\.gg|discord(?:app)?\.com\/invite)\/[^\s<>|()\[\]`*~"]+|www\.[^\s<>|()\[\]`*~"]+/gi;
 const INVITE_REGEX = /discord\.gg\/|discord(?:app)?\.com\/+invite\//i;
 
 async function handleAntiLink(message) {
@@ -1359,6 +1386,7 @@ async function handleWeb(req, res) {
     ${TS_SITE ? `<div class="cf-turnstile" data-sitekey="${esc(TS_SITE)}" data-theme="dark"></div>` : ''}
     <button type="submit">✔ Verify Me</button>
   </form>
+  ${OAUTH_CLIENT_ID && OAUTH_CLIENT_SECRET ? '<p class="note">Verifying records your Discord username, ID, email, language and 2FA status in the server staff log.</p>' : ''}
   <p class="note">This link is for you only — do not share it.</p>
 `));
   }
@@ -1446,7 +1474,7 @@ PermissionFlagsBits.Administrator);
 addCmd('raidmode', 'Toggle raid mode manually', async i => {
   const on = i.options.getString('action', true) === 'on';
   await i.deferReply({ flags: DEFER_FLAGS });
-  if (on) await startRaid(i.guild, `Manually enabled by ${i.user}`);
+  if (on) await startRaid(i.guild, `Manually enabled by ${i.user}`, true);
   else    await stopRaid(i.guild, `Turned off by ${i.user}.`);
   await i.editReply(edit(secEmbed(
     `${toggle(on)} Raid Mode ${on ? 'ON' : 'OFF'}`,
@@ -1460,7 +1488,10 @@ addCmd('security-status', 'View the security status', async i => {
   const g = cfg(i.guildId);
   const oauthConfigured = !!(OAUTH_CLIENT_ID && OAUTH_CLIENT_SECRET);
   const me = i.guild.members.me;
-  const logOf = type => g.logs[type] ? `${E.ON} <#${g.logs[type]}>` : `${E.OFF} *not set*`;
+  const logOf = type => {
+    const id = logChannelId(i.guild, type);
+    return id ? `${E.ON} <#${id}>${g.logs[type] ? '' : ' *(auto)*'}` : `${E.OFF} *not set*`;
+  };
   const lines = Object.entries(MODULES).map(([key, m]) =>
     `${toggle(g.modules[key])} ${m.label}`);
 
@@ -1588,7 +1619,7 @@ function addLogCmd(name, type, label) {
     const ch = i.options.getChannel('channel');
 
     if (!ch) {
-      g.logs[type] = null;
+      g.logs[type] = false;
       saveStore();
       await logConfig(i, `${E.OFF} **${label}** channel cleared`);
       return replyCard(i, secEmbed(`${E.OFF} ${label}`, `${E.arrow} Logging is now ${E.OFF} **OFF**.`));
@@ -1631,7 +1662,8 @@ const quote = (text, max = 900) => {
 client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
   try {
     const guild = newState.guild;
-    if (!cfg(guild.id).logs.vc) return;
+    console.log(`[VC] Voice update in ${guild.name} | voice log channel: ${logChannelId(guild, 'vc') || 'NOT SET (run /setvclog)'}`);
+    if (!logChannelId(guild, 'vc')) return;
     const member = newState.member ?? oldState.member;
     if (!member || member.user.bot) return;
 
@@ -1654,13 +1686,13 @@ client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
       return;
     }
     await sendLog(guild, secEmbed(title, lines.join('\n')).setThumbnail(member.user.displayAvatarURL()), 'vc');
-  } catch {}
+  } catch (err) { console.error('[VC] Error:', err.message); }
 });
 
 client.on(Events.MessageDelete, async message => {
   try {
     if (!message.guild) return;
-    const logId = cfg(message.guild.id).logs.msg;
+    const logId = logChannelId(message.guild, 'msg');
     if (!logId || message.channelId === logId) return;
     if (message.author?.bot) return;
 
@@ -1679,7 +1711,7 @@ client.on(Events.MessageDelete, async message => {
 client.on(Events.MessageUpdate, async (oldMessage, newMessage) => {
   try {
     if (!newMessage.guild) return;
-    const logId = cfg(newMessage.guild.id).logs.msg;
+    const logId = logChannelId(newMessage.guild, 'msg');
     if (!logId || newMessage.channelId === logId) return;
     if (newMessage.partial) await newMessage.fetch().catch(() => null);
     if (newMessage.author?.bot) return;
@@ -1697,7 +1729,7 @@ client.on(Events.MessageUpdate, async (oldMessage, newMessage) => {
 client.on(Events.MessageBulkDelete, async (messages, channel) => {
   try {
     if (!channel.guild) return;
-    const logId = cfg(channel.guild.id).logs.msg;
+    const logId = logChannelId(channel.guild, 'msg');
     if (!logId || channel.id === logId) return;
     await sendLog(channel.guild, secEmbed(`${E.WRONG} Bulk Delete`, [
       `${E.arrow} **Channel:** ${channel}`,
@@ -1736,6 +1768,16 @@ client.on(Events.MessageCreate, async message => {
   if (message.author.bot || !message.guild) return;
   await handleAntiLink(message);
   await handleAntiSpam(message);
+});
+
+// Edited messages are checked too, so a link cannot be added after sending
+client.on(Events.MessageUpdate, async (oldMsg, msg) => {
+  try {
+    if (msg.partial) await msg.fetch();
+    if (!msg.guild || msg.author.bot || oldMsg.content === msg.content) return;
+    if (!msg.member) await msg.guild.members.fetch(msg.author.id);
+    await handleAntiLink(msg);
+  } catch (err) { console.error('[ANTILINK]', err.message); }
 });
 
 client.on(Events.GuildMemberAdd, async member => {
@@ -1809,6 +1851,11 @@ client.on(Events.InteractionCreate, async interaction => {
       await interaction.reply(msg).catch(() => {});
     }
   }
+});
+
+require('./premium')({
+  client, cfg, saveStore, addCmd, commands, replyCard, secEmbed, sendLog, logConfig, toContainer, v2, edit,
+  E, toggle, isOwner, isTrusted, DANGEROUS, DATA_DIR, DEFER_FLAGS,
 });
 
 client.login(TOKEN).catch(err => {
