@@ -28,7 +28,7 @@ const PUBLIC_URL     = (process.env.PUBLIC_URL
   || (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : '')).replace(/\/+$/, '');
 const IMAGE_URL      = process.env.VERIFY_IMAGE_URL;
 const LOGO           = path.join(__dirname, 'logo.png');
-const GIF            = path.join(__dirname, 'banner.gif');
+const GIF            = path.join(__dirname, 'banner.jpg');
 const WEB_BANNER     = process.env.WEB_BANNER_URL;
 const TS_SITE        = process.env.TURNSTILE_SITE_KEY;
 const TS_SECRET      = process.env.TURNSTILE_SECRET_KEY;
