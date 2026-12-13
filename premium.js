@@ -692,4 +692,3 @@ module.exports = function premium(core) {
     }
   });
 };
-D
