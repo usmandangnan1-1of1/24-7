@@ -49,6 +49,9 @@ const EMOJI_IDS = {
   warning: '1578305329253327019',
   arrow:   '1581508230105014272',
   angry:   '1578305267504779314',
+  ON:      '1581519027346604174',
+  OFF:     '1581518899931910225',
+  Logo:    '1581515322970873866',
 };
 
 const E = {};
@@ -184,6 +187,9 @@ const isWhitelistedId = (guildId, id) => cfg(guildId).whitelist.includes(id);
 // ============================================================
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+// ON / OFF toggle emoji
+const toggle = on => (on ? E.ON : E.OFF);
+
 // Card = simple description of a message. It is turned into a Components V2
 // container, which has no color strip on the side.
 class Card {
@@ -202,7 +208,8 @@ class Card {
 function toContainer(card) {
   const box = new ContainerBuilder();
   const lines = [];
-  if (card.title) lines.push(`### ${card.title}`);
+  // The Logo emoji is always at the top of every card
+  lines.push(`### ${E.Logo}${card.title ? ` ${card.title}` : ''}`);
   if (card.text) lines.push(card.text);
   if (card.stamp) lines.push(`-# <t:${Math.floor(Date.now() / 1000)}:f>`);
   // Components V2 allows 4000 characters of text per message
@@ -456,7 +463,7 @@ async function startRaid(guild, reason) {
   const failed = await state.locking;
 
   await sendLog(guild, secEmbed(
-    `${E.warning} RAID MODE ON — SERVER LOCKDOWN`,
+    `${E.ON} RAID MODE ON — SERVER LOCKDOWN`,
     [
       `${E.arrow} **Reason:** ${reason}`,
       `${data.oldLevel !== null ? E.Good : E.WRONG} **Verification level:** ${guild.verificationLevel === GuildVerificationLevel.VeryHigh || data.oldLevel !== null ? 'Highest' : 'Not changed'}`,
@@ -482,7 +489,7 @@ async function stopRaid(guild, reason) {
   }
 
   await sendLog(guild, secEmbed(
-    `${E.Good} Raid Mode OFF`,
+    `${E.OFF} Raid Mode OFF`,
     `${E.arrow} ${reason}\n${E.Good} Lockdown lifted. Everything is back to normal.`
   ), 'nuke');
 }
@@ -1430,8 +1437,8 @@ addCmd('raidmode', 'Toggle raid mode manually', async i => {
   if (on) await startRaid(i.guild, `Manually enabled by ${i.user}`);
   else    await stopRaid(i.guild, `Turned off by ${i.user}.`);
   await i.editReply(edit(secEmbed(
-    on ? `${E.warning} Raid Mode ON` : `${E.Good} Raid Mode OFF`,
-    `${E.arrow} Raid mode is now **${on ? 'ON' : 'OFF'}**.`
+    `${toggle(on)} Raid Mode ${on ? 'ON' : 'OFF'}`,
+    `${E.arrow} Raid mode is now ${toggle(on)} **${on ? 'ON' : 'OFF'}**.`
   )));
 }, c => c.addStringOption(o => o.setName('action').setDescription('on or off').setRequired(true)
   .addChoices({ name: 'On', value: 'on' }, { name: 'Off', value: 'off' })),
@@ -1441,13 +1448,13 @@ addCmd('security-status', 'View the security status', async i => {
   const g = cfg(i.guildId);
   const oauthConfigured = !!(OAUTH_CLIENT_ID && OAUTH_CLIENT_SECRET);
   const me = i.guild.members.me;
-  const logOf = type => g.logs[type] ? `<#${g.logs[type]}>` : '*not set*';
+  const logOf = type => g.logs[type] ? `${E.ON} <#${g.logs[type]}>` : `${E.OFF} *not set*`;
   const lines = Object.entries(MODULES).map(([key, m]) =>
-    `${g.modules[key] ? E.Good : E.WRONG} ${m.label}`);
+    `${toggle(g.modules[key])} ${m.label}`);
 
   const card = secEmbed(`${E.Good} Security Status`, [
-    `${E.warning} **Raid Mode:** ${isRaid(i.guild.id) ? `${E.angry} LOCKDOWN` : `${E.Good} Normal`}`,
-    `${g.nukeMode ? E.Good : E.WRONG} **Anti-Nuke Mode:** ${g.nukeMode ? 'ON' : 'OFF'} (punishment: **${g.punishment}**)`,
+    `${toggle(isRaid(i.guild.id))} **Raid Mode:** ${isRaid(i.guild.id) ? 'LOCKDOWN' : 'OFF'}`,
+    `${toggle(g.nukeMode)} **Anti-Nuke Mode:** ${g.nukeMode ? 'ON' : 'OFF'} (punishment: **${g.punishment}**)`,
     `${me?.permissions.has(PermissionFlagsBits.Administrator) ? E.Good : E.warning} **Bot permissions:** ${me?.permissions.has(PermissionFlagsBits.Administrator) ? 'OK' : 'Missing Administrator'}`,
     `${me?.permissions.has(PermissionFlagsBits.ViewAuditLog) ? E.Good : E.WRONG} **Audit log access:** ${me?.permissions.has(PermissionFlagsBits.ViewAuditLog) ? 'OK' : 'Missing View Audit Log'}`,
     `${VERIFY_ROLE ? E.Good : E.WRONG} **Auto-Verify:** ${VERIFY_ROLE ? 'Configured' : 'Not configured'}`,
@@ -1479,12 +1486,12 @@ for (const [key, m] of Object.entries(MODULES)) {
     const g = cfg(i.guildId);
     g.modules[key] = on;
     saveStore();
-    await logConfig(i, `**${m.label}** turned **${on ? 'ON' : 'OFF'}**`);
+    await logConfig(i, `**${m.label}** turned ${toggle(on)} **${on ? 'ON' : 'OFF'}**`);
     const note = m.nuke && !g.nukeMode
       ? `\n${E.warning} Anti-Nuke mode is OFF, so this will not work until you run \`/antinukemode on\`.` : '';
     await replyCard(i, secEmbed(
-      `${on ? E.Good : E.WRONG} ${m.label}`,
-      `${E.arrow} **${m.label}** is now **${on ? 'ON' : 'OFF'}**.${note}`
+      `${toggle(on)} ${m.label}`,
+      `${E.arrow} **${m.label}** is now ${toggle(on)} **${on ? 'ON' : 'OFF'}**.${note}`
     ));
   }, c => c.addStringOption(stateOption), PermissionFlagsBits.Administrator, true);
 }
@@ -1497,11 +1504,11 @@ addCmd('antinukemode', 'Turn the whole Anti-Nuke system on or off (owner only)',
   g.nukeMode = on;
   if (punishment) g.punishment = punishment;
   saveStore();
-  await logConfig(i, `**Anti-Nuke mode** turned **${on ? 'ON' : 'OFF'}**${punishment ? `, punishment set to **${punishment}**` : ''}`);
+  await logConfig(i, `**Anti-Nuke mode** turned ${toggle(on)} **${on ? 'ON' : 'OFF'}**${punishment ? `, punishment set to **${punishment}**` : ''}`);
   await replyCard(i, secEmbed(
-    `${on ? E.Good : E.WRONG} Anti-Nuke Mode`,
+    `${toggle(on)} Anti-Nuke Mode`,
     [
-      `${E.arrow} Anti-Nuke is now **${on ? 'ON' : 'OFF'}**.`,
+      `${E.arrow} Anti-Nuke is now ${toggle(on)} **${on ? 'ON' : 'OFF'}**.`,
       `${E.arrow} **Punishment:** ${g.punishment}`,
       on ? '' : `${E.warning} Your server is NOT protected from nukes while this is OFF.`,
     ].filter(Boolean).join('\n')
@@ -1571,8 +1578,8 @@ function addLogCmd(name, type, label) {
     if (!ch) {
       g.logs[type] = null;
       saveStore();
-      await logConfig(i, `**${label}** channel cleared`);
-      return replyCard(i, secEmbed(`${E.Good} ${label}`, `${E.arrow} Logging is now **OFF**.`));
+      await logConfig(i, `${E.OFF} **${label}** channel cleared`);
+      return replyCard(i, secEmbed(`${E.OFF} ${label}`, `${E.arrow} Logging is now ${E.OFF} **OFF**.`));
     }
 
     const needed = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages];
@@ -1583,11 +1590,11 @@ function addLogCmd(name, type, label) {
 
     g.logs[type] = ch.id;
     saveStore();
-    await logConfig(i, `**${label}** set to ${ch}`);
+    await logConfig(i, `${E.ON} **${label}** set to ${ch}`);
 
     const isPublic = ch.permissionsFor(i.guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel);
-    await ch.send(v2(secEmbed(`${E.Good} ${label} Enabled`, `${E.arrow} Logs will appear here.`))).catch(() => {});
-    await replyCard(i, secEmbed(`${E.Good} ${label}`, [
+    await ch.send(v2(secEmbed(`${E.ON} ${label} Enabled`, `${E.arrow} Logs will appear here.`))).catch(() => {});
+    await replyCard(i, secEmbed(`${E.ON} ${label}`, [
       `${E.arrow} Set to ${ch}.`,
       isPublic ? `${E.warning} **Everyone can see this channel.** Make it private, because logs can contain sensitive info.` : '',
     ].filter(Boolean).join('\n')));
