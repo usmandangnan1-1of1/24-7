@@ -4,9 +4,9 @@ const crypto = require('crypto');
 const fs     = require('fs');
 const path   = require('path');
 const {
-  Client, GatewayIntentBits, Events, PermissionFlagsBits,
+  Client, GatewayIntentBits, Partials, Events, PermissionFlagsBits,
   ActionRowBuilder, ButtonBuilder, ButtonStyle, AuditLogEvent,
-  MessageFlags, InteractionContextType, SlashCommandBuilder,
+  MessageFlags, InteractionContextType, SlashCommandBuilder, ChannelType,
   GuildVerificationLevel,
   ContainerBuilder, TextDisplayBuilder, SectionBuilder, ThumbnailBuilder, MediaGalleryBuilder
 } = require('discord.js');
@@ -20,6 +20,7 @@ const VERIFY_ROLE    = process.env.VERIFY_ROLE_ID;
 const OWNER_ID       = process.env.OWNER_ID;
 const DATA_DIR       = process.env.DATA_DIR || path.join(__dirname, 'data');
 const RAID_FILE      = path.join(DATA_DIR, 'raids.json');
+const GCONF_FILE     = path.join(DATA_DIR, 'guild-config.json');
 
 // Verification website
 const PORT           = process.env.PORT || 3000;
@@ -46,7 +47,7 @@ const EMOJI_IDS = {
   weed:    '1578305454226931712',
   Good:    '1578305355719376937',
   warning: '1578305329253327019',
-  arrow:   '1578305303865462884',
+  arrow:   '1581508230105014272',
   angry:   '1578305267504779314',
 };
 
@@ -62,7 +63,7 @@ async function loadEmojis(app) {
   catch (err) { console.warn('[EMOJIS] Could not fetch app emojis:', err.message); }
 
   for (const [name, id] of Object.entries(EMOJI_IDS)) {
-    const found = list?.get(id) || list?.find(e => e.name === name)
+    const found = list?.find(e => e.name === name) || list?.get(id)
       || app.client.emojis.cache.get(id);
     if (!found) { console.warn(`[EMOJIS] Not found: ${name}`); continue; }
     E[name] = found.toString();
@@ -72,7 +73,7 @@ async function loadEmojis(app) {
 }
 
 // ============================================================
-// CONFIG
+// CONFIG (defaults — per-server settings are saved in data/guild-config.json)
 // ============================================================
 const CONFIG = {
   spam: {
@@ -90,7 +91,7 @@ const CONFIG = {
   nuke: {
     maxScore:   3,
     timeWindow: 30000,
-    punishment: 'ban',
+    punishment: 'ban',   // default: ban | kick | strip
   },
   allowedDomains: [
     'discord.com',
@@ -99,6 +100,8 @@ const CONFIG = {
     'imgur.com',
   ],
 };
+
+const MAX_WHITELIST = 25;
 
 // ============================================================
 // CLIENT
@@ -110,22 +113,76 @@ const client = new Client({
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.MessageContent,
     GatewayIntentBits.GuildModeration,
+    GatewayIntentBits.GuildVoiceStates,
   ],
+  // Needed so deleted/edited messages that are not cached can still be logged
+  partials: [Partials.Message, Partials.Channel],
 });
+
+// ============================================================
+// PER-SERVER SETTINGS (modules, whitelist, log channels)
+// ============================================================
+// nuke: true  = part of the Anti-Nuke system (also needs Anti-Nuke mode ON)
+const MODULES = {
+  roledelete:    { cmd: 'antiroledelete',    label: 'Anti Role Delete',    nuke: true  },
+  rolecreate:    { cmd: 'antirolecreate',    label: 'Anti Role Create',    nuke: true  },
+  roleupdate:    { cmd: 'antiroleupdate',    label: 'Anti Role Update',    nuke: true  },
+  channeldelete: { cmd: 'antichanneldelete', label: 'Anti Channel Delete', nuke: true  },
+  channelcreate: { cmd: 'antichannelcreate', label: 'Anti Channel Create', nuke: true  },
+  channelupdate: { cmd: 'antichannelupdate', label: 'Anti Channel Update', nuke: true  },
+  guildupdate:   { cmd: 'antiguildupdate',   label: 'Anti Guild Update',   nuke: true  },
+  memberupdate:  { cmd: 'antimemberupdate',  label: 'Anti Member Update',  nuke: true  },
+  ban:           { cmd: 'antiban',           label: 'Anti Ban',            nuke: true  },
+  kick:          { cmd: 'antikick',          label: 'Anti Kick',           nuke: true  },
+  webhook:       { cmd: 'antiwebhook',       label: 'Anti Webhook',        nuke: true  },
+  bot:           { cmd: 'antibot',           label: 'Anti Bot',            nuke: true  },
+  link:          { cmd: 'antilink',          label: 'Anti Link',           nuke: false },
+  raid:          { cmd: 'antiraid',          label: 'Anti Raid',           nuke: false },
+  spam:          { cmd: 'antispam',          label: 'Anti Spam',           nuke: false },
+};
+
+let store = {};
+try { store = JSON.parse(fs.readFileSync(GCONF_FILE, 'utf8')); }
+catch (err) {
+  if (err.code !== 'ENOENT') {
+    // Never silently fall back to defaults when the security settings are unreadable
+    console.error(`[CONFIG] Cannot read ${GCONF_FILE}: ${err.message}\nFix or restore the file, then start the bot again.`);
+    process.exit(1);
+  }
+}
+
+function saveStore() {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(`${GCONF_FILE}.tmp`, JSON.stringify(store, null, 2));
+    fs.renameSync(`${GCONF_FILE}.tmp`, GCONF_FILE);
+  } catch (err) { console.error('[CONFIG] Could not save settings:', err.message); }
+}
+
+function cfg(guildId) {
+  const g = (store[guildId] ??= {});
+  g.nukeMode   ??= true;
+  g.punishment ??= CONFIG.nuke.punishment;
+  g.modules    ??= {};
+  for (const key of Object.keys(MODULES)) g.modules[key] ??= true;
+  g.whitelist  ??= [];
+  g.logs       ??= {};
+  for (const type of ['nuke', 'vc', 'msg']) g.logs[type] ??= null;
+  return g;
+}
+
+// A module works only if it is ON (and, for Anti-Nuke modules, Anti-Nuke mode is ON too)
+function moduleOn(guildId, key) {
+  const g = cfg(guildId);
+  return Boolean(g.modules[key]) && (!MODULES[key].nuke || g.nukeMode);
+}
+
+const isWhitelistedId = (guildId, id) => cfg(guildId).whitelist.includes(id);
 
 // ============================================================
 // HELPERS
 // ============================================================
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-
-// Colors are no longer displayed (Components V2 containers have no color strip).
-// They are kept only so the existing calls keep working.
-const GREEN  = 0;
-const RED    = 0;
-const YELLOW = 0;
-const PURPLE = 0;
-const BLUE   = 0;
-const BRAND  = 0;
 
 // Card = simple description of a message. It is turned into a Components V2
 // container, which has no color strip on the side.
@@ -148,7 +205,8 @@ function toContainer(card) {
   if (card.title) lines.push(`### ${card.title}`);
   if (card.text) lines.push(card.text);
   if (card.stamp) lines.push(`-# <t:${Math.floor(Date.now() / 1000)}:f>`);
-  const body = lines.join('\n') || '\u200b';
+  // Components V2 allows 4000 characters of text per message
+  const body = (lines.join('\n') || '\u200b').slice(0, 3900);
 
   if (card.thumb) {
     box.addSectionComponents(new SectionBuilder()
@@ -185,21 +243,37 @@ function secEmbed(title, desc) {
   return new Card(title, desc).setTimestamp();
 }
 
-async function sendLog(guild, card) {
-  if (!LOG_CHANNEL) return;
+// type: 'general' (LOG_CHANNEL), 'nuke' (antinukelog, falls back to LOG_CHANNEL),
+//       'vc' and 'msg' (only sent when their channel was set with /setvclog or /setmsglog)
+async function sendLog(guild, card, type = 'general') {
+  const g = cfg(guild.id);
+  const channelId = type === 'vc' || type === 'msg'
+    ? g.logs[type]
+    : (type === 'nuke' ? g.logs.nuke : null) || LOG_CHANNEL;
+  if (!channelId) return;
   try {
-    const ch = await guild.channels.fetch(LOG_CHANNEL).catch(() => null);
+    const ch = await guild.channels.fetch(channelId).catch(() => null);
     if (ch?.isTextBased()) await ch.send(v2(card));
   } catch {}
 }
 
+// Anyone who is trusted can never be punished by Anti-Nuke / Anti-Raid
+function isTrusted(guild, id) {
+  return id === guild.ownerId || id === OWNER_ID || id === client.user?.id
+    || isWhitelistedId(guild.id, id);
+}
+
+// Used by Anti-Spam / Anti-Link (admins are skipped there too)
 function isWhitelisted(member) {
   if (!member) return false;
-  if (member.id === OWNER_ID) return true;
-  if (member.id === member.guild.ownerId) return true;
+  if (isTrusted(member.guild, member.id)) return true;
   if (member.permissions?.has(PermissionFlagsBits.Administrator)) return true;
   return false;
 }
+
+// Only the server owner (or OWNER_ID) may change security settings.
+// Administrators can NOT, so a hijacked admin cannot switch protections off.
+const isOwner = i => i.user.id === i.guild.ownerId || i.user.id === OWNER_ID;
 
 async function timeoutUser(member, duration, reason) {
   try {
@@ -228,6 +302,7 @@ const spamMap = new Map();
 
 async function handleAntiSpam(message) {
   if (!message.guild || message.author.bot) return;
+  if (!moduleOn(message.guild.id, 'spam')) return;
   const member = message.member;
   if (isWhitelisted(member)) return;
 
@@ -389,7 +464,7 @@ async function startRaid(guild, reason) {
       `${failed ? E.WRONG : E.Good} **Channels:** ${failed ? `${failed} could not be locked (check permissions)` : 'Locked'}`,
       `${E.angry} **New joins:** ${CONFIG.raid.action.toUpperCase()}`,
     ].join('\n')
-  ));
+  ), 'nuke');
 }
 
 async function stopRaid(guild, reason) {
@@ -409,7 +484,7 @@ async function stopRaid(guild, reason) {
   await sendLog(guild, secEmbed(
     `${E.Good} Raid Mode OFF`,
     `${E.arrow} ${reason}\n${E.Good} Lockdown lifted. Everything is back to normal.`
-  ));
+  ), 'nuke');
 }
 
 function resumeRaids() {
@@ -444,23 +519,25 @@ async function removeRaider(member, reason) {
       `${E.arrow} **Account Age:** <t:${Math.floor(member.user.createdTimestamp / 1000)}:R>`,
       `${E.warning} **Reason:** ${reason}`,
     ].join('\n')
-  ));
+  ), 'nuke');
   return ok;
 }
 
 async function handleAntiRaid(member) {
   const { guild } = member;
-  if (member.id === OWNER_ID) return false;
+  if (isTrusted(guild, member.id)) return false;
+
+  // Manual raid mode (/raidmode on) always removes new joins
+  if (isRaid(guild.id)) {
+    armRaidTimer(guild, raids.get(guild.id));
+    return removeRaider(member, 'The server is in raid mode.');
+  }
+  if (!moduleOn(guild.id, 'raid')) return false;
 
   const now = Date.now();
   const joins = (joinMap.get(guild.id) || []).filter(j => now - j.time < CONFIG.raid.joinWindow);
   joins.push({ member, time: now });
   joinMap.set(guild.id, joins);
-
-  if (isRaid(guild.id)) {
-    armRaidTimer(guild, raids.get(guild.id));
-    return removeRaider(member, 'The server is in raid mode.');
-  }
 
   if (joins.length >= CONFIG.raid.joinThreshold) {
     joinMap.set(guild.id, []);
@@ -490,29 +567,39 @@ const DANGEROUS = [
   'ManageWebhooks', 'BanMembers', 'KickMembers', 'MentionEveryone',
 ].reduce((bits, p) => bits | PermissionFlagsBits[p], 0n);
 
+// audit action -> [module, label, score]. Reaching CONFIG.nuke.maxScore inside the time window = punishment.
 const NUKE_RULES = {
-  [AuditLogEvent.ChannelDelete]:          ['Channel Delete', 1.5],
-  [AuditLogEvent.ChannelCreate]:          ['Channel Create', 1],
-  [AuditLogEvent.ChannelUpdate]:          ['Channel Update', 0.5],
-  [AuditLogEvent.ChannelOverwriteUpdate]: ['Channel Permission Update', 0.5],
-  [AuditLogEvent.RoleDelete]:             ['Role Delete', 1.5],
-  [AuditLogEvent.RoleCreate]:             ['Role Create', 1],
-  [AuditLogEvent.RoleUpdate]:             ['Role Update', 0.5],
-  [AuditLogEvent.MemberBanAdd]:           ['Member Ban', 1],
-  [AuditLogEvent.MemberKick]:             ['Member Kick', 1],
-  [AuditLogEvent.MemberPrune]:            ['Member Prune', 3],
-  [AuditLogEvent.WebhookCreate]:          ['Webhook Create', 1.5],
-  [AuditLogEvent.WebhookDelete]:          ['Webhook Delete', 1],
-  [AuditLogEvent.EmojiDelete]:            ['Emoji Delete', 1],
-  [AuditLogEvent.StickerDelete]:          ['Sticker Delete', 1],
-  [AuditLogEvent.GuildUpdate]:            ['Server Settings Update', 1.5],
-  [AuditLogEvent.BotAdd]:                 ['Unauthorized Bot Add', 3],
+  [AuditLogEvent.ChannelDelete]:          ['channeldelete', 'Channel Delete', 1.5],
+  [AuditLogEvent.ChannelCreate]:          ['channelcreate', 'Channel Create', 1],
+  [AuditLogEvent.ChannelUpdate]:          ['channelupdate', 'Channel Update', 0.5],
+  [AuditLogEvent.ChannelOverwriteCreate]: ['channelupdate', 'Channel Permission Create', 0.5],
+  [AuditLogEvent.ChannelOverwriteUpdate]: ['channelupdate', 'Channel Permission Update', 0.5],
+  [AuditLogEvent.ChannelOverwriteDelete]: ['channelupdate', 'Channel Permission Delete', 0.5],
+  [AuditLogEvent.RoleDelete]:             ['roledelete',    'Role Delete', 1.5],
+  [AuditLogEvent.RoleCreate]:             ['rolecreate',    'Role Create', 1],
+  [AuditLogEvent.RoleUpdate]:             ['roleupdate',    'Role Update', 0.5],
+  [AuditLogEvent.MemberBanAdd]:           ['ban',           'Member Ban', 1],
+  [AuditLogEvent.MemberKick]:             ['kick',          'Member Kick', 1],
+  [AuditLogEvent.MemberPrune]:            ['kick',          'Member Prune', 3],
+  [AuditLogEvent.WebhookCreate]:          ['webhook',       'Webhook Create', 1.5],
+  [AuditLogEvent.WebhookUpdate]:          ['webhook',       'Webhook Update', 1],
+  [AuditLogEvent.WebhookDelete]:          ['webhook',       'Webhook Delete', 1],
+  [AuditLogEvent.EmojiDelete]:            ['guildupdate',   'Emoji Delete', 1],
+  [AuditLogEvent.StickerDelete]:          ['guildupdate',   'Sticker Delete', 1],
+  [AuditLogEvent.GuildUpdate]:            ['guildupdate',   'Server Settings Update', 1.5],
+  [AuditLogEvent.BotAdd]:                 ['bot',           'Unauthorized Bot Add', 3],
 };
 
-const isTrusted = (guild, id) =>
-  id === guild.ownerId || id === OWNER_ID || id === client.user?.id;
+// Instant-punishment checks (not score based)
+const ESCALATION_MODULE = {
+  [AuditLogEvent.RoleUpdate]:       'roleupdate',
+  [AuditLogEvent.MemberRoleUpdate]: 'memberupdate',
+};
 
 async function checkEscalation(guild, entry) {
+  const mod = ESCALATION_MODULE[entry.action];
+  if (!mod || !moduleOn(guild.id, mod)) return null;
+
   if (entry.action === AuditLogEvent.RoleUpdate) {
     const change = entry.changes.find(c => c.key === 'permissions');
     if (!change) return null;
@@ -569,6 +656,26 @@ async function restoreRole(guild, id) {
   return true;
 }
 
+// Audit-log key -> discord.js option, used to undo edits
+const CHANNEL_KEYS = {
+  name: 'name', topic: 'topic', nsfw: 'nsfw', bitrate: 'bitrate',
+  user_limit: 'userLimit', rate_limit_per_user: 'rateLimitPerUser',
+};
+const ROLE_KEYS = { name: 'name', color: 'color', hoist: 'hoist', mentionable: 'mentionable' };
+const GUILD_KEYS = {
+  name: 'name', verification_level: 'verificationLevel',
+  explicit_content_filter: 'explicitContentFilter',
+  default_message_notifications: 'defaultMessageNotifications',
+};
+
+function oldValues(entry, keyMap) {
+  const patch = {};
+  for (const c of entry.changes ?? []) {
+    if (keyMap[c.key] && c.old !== undefined && c.old !== null) patch[keyMap[c.key]] = c.old;
+  }
+  return patch;
+}
+
 async function revert(guild, entry) {
   const id = entry.targetId;
   const reason = 'Anti-Nuke: revert';
@@ -589,32 +696,67 @@ async function revert(guild, entry) {
         await hook.delete(reason); return true;
       }
       case AuditLogEvent.BotAdd:        await guild.members.kick(id, reason); return true;
+      case AuditLogEvent.ChannelUpdate: {
+        const ch = guild.channels.cache.get(id);
+        const patch = oldValues(entry, CHANNEL_KEYS);
+        if (!ch || !Object.keys(patch).length) return false;
+        await ch.edit({ ...patch, reason }); return true;
+      }
+      case AuditLogEvent.RoleUpdate: {
+        const role = await guild.roles.fetch(id).catch(() => null);
+        const patch = oldValues(entry, ROLE_KEYS);
+        const perm = entry.changes?.find(c => c.key === 'permissions');
+        if (perm?.old !== undefined) patch.permissions = BigInt(perm.old);
+        if (!role || !Object.keys(patch).length) return false;
+        await role.edit({ ...patch, reason }); return true;
+      }
+      case AuditLogEvent.GuildUpdate: {
+        const patch = oldValues(entry, GUILD_KEYS);
+        if (!Object.keys(patch).length) return false;
+        await guild.edit({ ...patch, reason }); return true;
+      }
       default: return false;
     }
   } catch { return false; }
 }
 
 async function punish(guild, userId, reason) {
-  if (CONFIG.nuke.punishment === 'ban') {
+  const mode = cfg(guild.id).punishment;
+  if (mode === 'ban') {
     try {
       await guild.members.ban(userId, { reason });
       return `${E.Good} **Punishment:** BANNED`;
     } catch {}
   }
+  if (mode === 'kick') {
+    try {
+      await guild.members.kick(userId, reason);
+      return `${E.Good} **Punishment:** KICKED`;
+    } catch {}
+  }
   const ok = await stripPerms(guild, userId, reason);
   return ok
-    ? `${E.warning} **Punishment:** Roles removed`
+    ? `${E.warning} **Punishment:** Roles removed + 28-day timeout`
     : `${E.WRONG} **NOT PUNISHED** — move the bot role higher and check right away!`;
 }
 
 async function handleAuditEntry(entry, guild) {
   const userId = entry.executorId;
   if (!userId || isTrusted(guild, userId)) return;
+  if (!cfg(guild.id).nukeMode) return;
 
+  let mod, label, score;
   const escalation = await checkEscalation(guild, entry);
-  const rule = escalation ? [escalation, CONFIG.nuke.maxScore] : NUKE_RULES[entry.action];
-  if (!rule) return;
-  const [label, score] = rule;
+  if (escalation) {
+    mod = ESCALATION_MODULE[entry.action];
+    label = escalation;
+    score = CONFIG.nuke.maxScore;          // instant punishment
+  } else {
+    const rule = NUKE_RULES[entry.action];
+    if (!rule) return;
+    [mod, label, score] = rule;
+  }
+  if (!moduleOn(guild.id, mod)) return;
 
   const key = `${guild.id}:${userId}`;
   const now = Date.now();
@@ -655,7 +797,7 @@ async function handleAuditEntry(entry, guild) {
       `${E.warning} Review the server right away!`,
     ].join('\n')
   );
-  await sendLog(guild, card);
+  await sendLog(guild, card, 'nuke');
   const owner = await guild.fetchOwner().catch(() => null);
   await owner?.send(v2(card)).catch(() => {});
 }
@@ -673,6 +815,7 @@ const INVITE_REGEX = /discord\.gg\/|discord(?:app)?\.com\/+invite\//i;
 
 async function handleAntiLink(message) {
   if (!message.guild || message.author.bot) return;
+  if (!moduleOn(message.guild.id, 'link')) return;
   if (isWhitelisted(message.member)) return;
 
   const matches = message.content.match(URL_REGEX);
@@ -1244,16 +1387,30 @@ web.listen(PORT, () => console.log(`[WEB] Port ${PORT} | ${PUBLIC_URL || 'NO DOM
 // ============================================================
 const commands = new Map();
 
-function addCmd(name, desc, run, build, perm) {
+// perm      = Discord permission needed (also checked again when the command runs)
+// ownerOnly = only the server owner / OWNER_ID, even if someone has Administrator
+function addCmd(name, desc, run, build, perm, ownerOnly = false) {
   const data = new SlashCommandBuilder()
     .setName(name)
     .setDescription(desc)
     .setContexts(InteractionContextType.Guild);
   if (build) build(data);
   if (perm)  data.setDefaultMemberPermissions(perm);
-  commands.set(name, { data, run });
+  commands.set(name, { data, run, perm, ownerOnly });
 }
 
+const replyCard = (i, card) => i.reply(v2(card, { ephemeral: true }));
+
+// Every settings change is written to the Anti-Nuke log
+const logConfig = (i, text) => sendLog(i.guild, secEmbed(
+  `${E.warning} Security Settings Changed`,
+  `${E.arrow} **By:** ${i.user} (\`${i.user.id}\`)\n${E.arrow} ${text}`
+), 'nuke');
+
+const stateOption = o => o.setName('state').setDescription('Turn on or off').setRequired(true)
+  .addChoices({ name: 'On', value: 'on' }, { name: 'Off', value: 'off' });
+
+/* ----- Verification / raid / status ----- */
 addCmd('setup-verify', 'Send the verification panel here', async i => {
   const image = i.options.getAttachment('image');
   const reply = (title, desc) => i.editReply(edit(secEmbed(title, desc)));
@@ -1281,19 +1438,29 @@ addCmd('raidmode', 'Toggle raid mode manually', async i => {
 PermissionFlagsBits.Administrator);
 
 addCmd('security-status', 'View the security status', async i => {
+  const g = cfg(i.guildId);
   const oauthConfigured = !!(OAUTH_CLIENT_ID && OAUTH_CLIENT_SECRET);
+  const me = i.guild.members.me;
+  const logOf = type => g.logs[type] ? `<#${g.logs[type]}>` : '*not set*';
+  const lines = Object.entries(MODULES).map(([key, m]) =>
+    `${g.modules[key] ? E.Good : E.WRONG} ${m.label}`);
+
   const card = secEmbed(`${E.Good} Security Status`, [
     `${E.warning} **Raid Mode:** ${isRaid(i.guild.id) ? `${E.angry} LOCKDOWN` : `${E.Good} Normal`}`,
-    `${E.angry} **Anti-Raid:** ${E.Good} ${CONFIG.raid.joinThreshold} joins/${CONFIG.raid.joinWindow / 1000}s`,
-    `${E.WRONG} **Anti-Nuke:** ${i.guild.members.me?.permissions.has(PermissionFlagsBits.Administrator)
-      ? `${E.Good} Active` : `${E.warning} Missing permissions`}`,
-    `${E.angry} **Anti-Spam:** ${E.Good} ${CONFIG.spam.maxMessages} msgs/${CONFIG.spam.timeWindow / 1000}s`,
-    `${E.arrow} **Anti-Link:** ${E.Good} Active`,
-    `${E.Good} **Auto-Verify:** ${VERIFY_ROLE ? `${E.Good} Configured` : `${E.WRONG} Not configured`}`,
-    `${E.Good} **OAuth2 Logging:** ${oauthConfigured ? `${E.Good} Enabled` : `${E.WRONG} Not configured`}`,
-    `${E.weed} **Monitored:** ${E.arrow} ${spamMap.size} users`,
+    `${g.nukeMode ? E.Good : E.WRONG} **Anti-Nuke Mode:** ${g.nukeMode ? 'ON' : 'OFF'} (punishment: **${g.punishment}**)`,
+    `${me?.permissions.has(PermissionFlagsBits.Administrator) ? E.Good : E.warning} **Bot permissions:** ${me?.permissions.has(PermissionFlagsBits.Administrator) ? 'OK' : 'Missing Administrator'}`,
+    `${me?.permissions.has(PermissionFlagsBits.ViewAuditLog) ? E.Good : E.WRONG} **Audit log access:** ${me?.permissions.has(PermissionFlagsBits.ViewAuditLog) ? 'OK' : 'Missing View Audit Log'}`,
+    `${VERIFY_ROLE ? E.Good : E.WRONG} **Auto-Verify:** ${VERIFY_ROLE ? 'Configured' : 'Not configured'}`,
+    `${oauthConfigured ? E.Good : E.WRONG} **OAuth2 Logging:** ${oauthConfigured ? 'Enabled' : 'Not configured'}`,
+    `${E.arrow} **Whitelisted:** ${g.whitelist.length} user(s)`,
+    `${E.arrow} **Anti-Nuke log:** ${logOf('nuke')}`,
+    `${E.arrow} **Voice log:** ${logOf('vc')}`,
+    `${E.arrow} **Message log:** ${logOf('msg')}`,
+    `${E.weed} **Monitored:** ${spamMap.size} users`,
+    '',
+    lines.join('\n'),
   ].join('\n'));
-  await i.reply(v2(card, { ephemeral: true }));
+  await replyCard(i, card);
 }, null, PermissionFlagsBits.ManageGuild);
 
 addCmd('unmute', 'Remove a user\'s timeout', async i => {
@@ -1301,12 +1468,224 @@ addCmd('unmute', 'Remove a user\'s timeout', async i => {
   const member = await i.guild.members.fetch(user.id).catch(() => null);
   if (!member) return i.reply({ content: `${E.WRONG} User not found.`, flags: MessageFlags.Ephemeral });
   await member.timeout(null, `Manual unmute by ${i.user.tag}`);
-  await i.reply(v2(
-    secEmbed(`${E.Good} Unmuted`, `${E.arrow} ${user} has been unmuted and can chat again.`),
-    { ephemeral: true }
-  ));
+  await replyCard(i, secEmbed(`${E.Good} Unmuted`, `${E.arrow} ${user} has been unmuted and can chat again.`));
 }, c => c.addUserOption(o => o.setName('user').setDescription('User to unmute').setRequired(true)),
 PermissionFlagsBits.ModerateMembers);
+
+/* ----- One on/off command per protection (owner only) ----- */
+for (const [key, m] of Object.entries(MODULES)) {
+  addCmd(m.cmd, `Turn ${m.label} on or off (owner only)`, async i => {
+    const on = i.options.getString('state', true) === 'on';
+    const g = cfg(i.guildId);
+    g.modules[key] = on;
+    saveStore();
+    await logConfig(i, `**${m.label}** turned **${on ? 'ON' : 'OFF'}**`);
+    const note = m.nuke && !g.nukeMode
+      ? `\n${E.warning} Anti-Nuke mode is OFF, so this will not work until you run \`/antinukemode on\`.` : '';
+    await replyCard(i, secEmbed(
+      `${on ? E.Good : E.WRONG} ${m.label}`,
+      `${E.arrow} **${m.label}** is now **${on ? 'ON' : 'OFF'}**.${note}`
+    ));
+  }, c => c.addStringOption(stateOption), PermissionFlagsBits.Administrator, true);
+}
+
+/* ----- Master switch ----- */
+addCmd('antinukemode', 'Turn the whole Anti-Nuke system on or off (owner only)', async i => {
+  const on = i.options.getString('state', true) === 'on';
+  const punishment = i.options.getString('punishment');
+  const g = cfg(i.guildId);
+  g.nukeMode = on;
+  if (punishment) g.punishment = punishment;
+  saveStore();
+  await logConfig(i, `**Anti-Nuke mode** turned **${on ? 'ON' : 'OFF'}**${punishment ? `, punishment set to **${punishment}**` : ''}`);
+  await replyCard(i, secEmbed(
+    `${on ? E.Good : E.WRONG} Anti-Nuke Mode`,
+    [
+      `${E.arrow} Anti-Nuke is now **${on ? 'ON' : 'OFF'}**.`,
+      `${E.arrow} **Punishment:** ${g.punishment}`,
+      on ? '' : `${E.warning} Your server is NOT protected from nukes while this is OFF.`,
+    ].filter(Boolean).join('\n')
+  ));
+}, c => c.addStringOption(stateOption)
+  .addStringOption(o => o.setName('punishment').setDescription('What happens to someone who tries to nuke')
+    .addChoices(
+      { name: 'Ban', value: 'ban' },
+      { name: 'Kick', value: 'kick' },
+      { name: 'Remove roles + 28-day timeout', value: 'strip' }
+    )),
+PermissionFlagsBits.Administrator, true);
+
+/* ----- Whitelist (owner only) ----- */
+addCmd('whitelist', 'Manage the users and bots the security system trusts (owner only)', async i => {
+  const g = cfg(i.guildId);
+  const sub = i.options.getSubcommand();
+
+  if (sub === 'list') {
+    const list = g.whitelist.length
+      ? g.whitelist.map(id => `${E.arrow} <@${id}> (\`${id}\`)`).join('\n')
+      : `${E.arrow} Nobody is whitelisted. Only the server owner is trusted.`;
+    return replyCard(i, secEmbed(`${E.Good} Whitelist (${g.whitelist.length}/${MAX_WHITELIST})`, list));
+  }
+
+  const user = i.options.getUser('user', true);
+
+  if (sub === 'add') {
+    if (user.id === i.guild.ownerId || user.id === client.user.id) {
+      return replyCard(i, secEmbed(`${E.warning} Not Needed`, `${E.arrow} The server owner and this bot are always trusted.`));
+    }
+    if (g.whitelist.includes(user.id)) {
+      return replyCard(i, secEmbed(`${E.warning} Already Whitelisted`, `${E.arrow} ${user} is already on the list.`));
+    }
+    if (g.whitelist.length >= MAX_WHITELIST) {
+      return replyCard(i, secEmbed(`${E.WRONG} List Full`, `${E.arrow} Maximum of ${MAX_WHITELIST} users. Remove someone first.`));
+    }
+    g.whitelist.push(user.id);
+    saveStore();
+    await logConfig(i, `**Whitelist:** added ${user} (\`${user.id}\`)${user.bot ? ' — this is a BOT' : ''}`);
+    return replyCard(i, secEmbed(`${E.Good} Whitelisted`,
+      `${E.arrow} ${user} is now trusted. Anti-Nuke, Anti-Raid, Anti-Spam and Anti-Link will not touch them.\n` +
+      `${E.warning} Only whitelist people you trust completely.`));
+  }
+
+  if (!g.whitelist.includes(user.id)) {
+    return replyCard(i, secEmbed(`${E.warning} Not Found`, `${E.arrow} ${user} is not on the whitelist.`));
+  }
+  g.whitelist = g.whitelist.filter(id => id !== user.id);
+  saveStore();
+  await logConfig(i, `**Whitelist:** removed ${user} (\`${user.id}\`)`);
+  return replyCard(i, secEmbed(`${E.Good} Removed`, `${E.arrow} ${user} is no longer trusted.`));
+}, c => c
+  .addSubcommand(s => s.setName('add').setDescription('Trust a user or bot')
+    .addUserOption(o => o.setName('user').setDescription('User or bot to trust').setRequired(true)))
+  .addSubcommand(s => s.setName('remove').setDescription('Stop trusting a user or bot')
+    .addUserOption(o => o.setName('user').setDescription('User or bot to remove').setRequired(true)))
+  .addSubcommand(s => s.setName('list').setDescription('Show the whitelist')),
+PermissionFlagsBits.Administrator, true);
+
+/* ----- Log channels (owner only) ----- */
+function addLogCmd(name, type, label) {
+  addCmd(name, `Set the ${label} channel — leave empty to turn it off (owner only)`, async i => {
+    const g = cfg(i.guildId);
+    const ch = i.options.getChannel('channel');
+
+    if (!ch) {
+      g.logs[type] = null;
+      saveStore();
+      await logConfig(i, `**${label}** channel cleared`);
+      return replyCard(i, secEmbed(`${E.Good} ${label}`, `${E.arrow} Logging is now **OFF**.`));
+    }
+
+    const needed = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages];
+    if (!ch.permissionsFor(i.guild.members.me)?.has(needed)) {
+      return replyCard(i, secEmbed(`${E.WRONG} Missing Permissions`,
+        `${E.arrow} The bot needs **View Channel** and **Send Messages** in ${ch}.`));
+    }
+
+    g.logs[type] = ch.id;
+    saveStore();
+    await logConfig(i, `**${label}** set to ${ch}`);
+
+    const isPublic = ch.permissionsFor(i.guild.roles.everyone)?.has(PermissionFlagsBits.ViewChannel);
+    await ch.send(v2(secEmbed(`${E.Good} ${label} Enabled`, `${E.arrow} Logs will appear here.`))).catch(() => {});
+    await replyCard(i, secEmbed(`${E.Good} ${label}`, [
+      `${E.arrow} Set to ${ch}.`,
+      isPublic ? `${E.warning} **Everyone can see this channel.** Make it private, because logs can contain sensitive info.` : '',
+    ].filter(Boolean).join('\n')));
+  }, c => c.addChannelOption(o => o.setName('channel').setDescription('Log channel (leave empty to turn off)')
+    .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)),
+  PermissionFlagsBits.Administrator, true);
+}
+addLogCmd('antinukelog', 'nuke', 'Anti-Nuke log');
+addLogCmd('setvclog',    'vc',   'Voice log');
+addLogCmd('setmsglog',   'msg',  'Message log');
+
+// ============================================================
+// VOICE + MESSAGE LOGS
+// ============================================================
+const quote = (text, max = 900) => {
+  let t = String(text ?? '').trim();
+  if (!t) return '> *(no text)*';
+  if (t.length > max) t = `${t.slice(0, max)}…`;
+  return t.split('\n').map(line => `> ${line}`).join('\n');
+};
+
+client.on(Events.VoiceStateUpdate, async (oldState, newState) => {
+  try {
+    const guild = newState.guild;
+    if (!cfg(guild.id).logs.vc) return;
+    const member = newState.member ?? oldState.member;
+    if (!member || member.user.bot) return;
+
+    const who = `${E.arrow} **User:** ${member} (\`${member.id}\`)`;
+    let title, lines;
+    if (!oldState.channelId && newState.channelId) {
+      title = `${E.Good} Voice Join`;
+      lines = [who, `${E.arrow} **Channel:** <#${newState.channelId}>`];
+    } else if (oldState.channelId && !newState.channelId) {
+      title = `${E.angry} Voice Leave`;
+      lines = [who, `${E.arrow} **Channel:** <#${oldState.channelId}>`];
+    } else if (oldState.channelId !== newState.channelId) {
+      title = `${E.warning} Voice Move`;
+      lines = [who, `${E.arrow} **From:** <#${oldState.channelId}>`, `${E.arrow} **To:** <#${newState.channelId}>`];
+    } else if (oldState.serverMute !== newState.serverMute || oldState.serverDeaf !== newState.serverDeaf) {
+      title = `${E.warning} Voice Server ${newState.serverMute || newState.serverDeaf ? 'Mute / Deafen' : 'Unmute / Undeafen'}`;
+      lines = [who, `${E.arrow} **Channel:** <#${newState.channelId}>`,
+        `${E.arrow} **Server muted:** ${newState.serverMute ? 'Yes' : 'No'} • **Server deafened:** ${newState.serverDeaf ? 'Yes' : 'No'}`];
+    } else {
+      return;
+    }
+    await sendLog(guild, secEmbed(title, lines.join('\n')).setThumbnail(member.user.displayAvatarURL()), 'vc');
+  } catch {}
+});
+
+client.on(Events.MessageDelete, async message => {
+  try {
+    if (!message.guild) return;
+    const logId = cfg(message.guild.id).logs.msg;
+    if (!logId || message.channelId === logId) return;
+    if (message.author?.bot) return;
+
+    const files = message.attachments?.size
+      ? [...message.attachments.values()].slice(0, 5).map(a => a.name).join(', ') : null;
+    const lines = [
+      `${E.arrow} **Author:** ${message.author ? `${message.author} (\`${message.author.id}\`)` : '*unknown (message was not cached)*'}`,
+      `${E.arrow} **Channel:** <#${message.channelId}>`,
+      `${E.arrow} **Content:**\n${quote(message.content)}`,
+    ];
+    if (files) lines.push(`${E.arrow} **Attachments:** ${files}`);
+    await sendLog(message.guild, secEmbed(`${E.WRONG} Message Deleted`, lines.join('\n')), 'msg');
+  } catch {}
+});
+
+client.on(Events.MessageUpdate, async (oldMessage, newMessage) => {
+  try {
+    if (!newMessage.guild) return;
+    const logId = cfg(newMessage.guild.id).logs.msg;
+    if (!logId || newMessage.channelId === logId) return;
+    if (newMessage.partial) await newMessage.fetch().catch(() => null);
+    if (newMessage.author?.bot) return;
+    if (oldMessage.content === newMessage.content) return; // embed / link preview updates
+
+    await sendLog(newMessage.guild, secEmbed(`${E.warning} Message Edited`, [
+      `${E.arrow} **Author:** ${newMessage.author ? `${newMessage.author} (\`${newMessage.author.id}\`)` : '*unknown*'}`,
+      `${E.arrow} **Channel:** <#${newMessage.channelId}> • [Jump](${newMessage.url})`,
+      `${E.arrow} **Before:**\n${oldMessage.content == null ? '> *(not cached)*' : quote(oldMessage.content, 700)}`,
+      `${E.arrow} **After:**\n${quote(newMessage.content, 700)}`,
+    ].join('\n')), 'msg');
+  } catch {}
+});
+
+client.on(Events.MessageBulkDelete, async (messages, channel) => {
+  try {
+    if (!channel.guild) return;
+    const logId = cfg(channel.guild.id).logs.msg;
+    if (!logId || channel.id === logId) return;
+    await sendLog(channel.guild, secEmbed(`${E.WRONG} Bulk Delete`, [
+      `${E.arrow} **Channel:** ${channel}`,
+      `${E.arrow} **Messages deleted:** ${messages.size}`,
+    ].join('\n')), 'msg');
+  } catch {}
+});
 
 // ============================================================
 // EVENTS
@@ -1322,6 +1701,15 @@ client.once(Events.ClientReady, async c => {
   c.user.setPresence({ status: 'online', activities: [{ name: '⛉ Protecting the server', type: 3 }] });
   if (!OAUTH_CLIENT_ID || !OAUTH_CLIENT_SECRET) {
     console.warn('[OAUTH2] DISCORD_CLIENT_ID / DISCORD_CLIENT_SECRET not set. OAuth2 logging disabled.');
+  }
+  for (const guild of c.guilds.cache.values()) {
+    const me = guild.members.me;
+    if (!me?.permissions.has(PermissionFlagsBits.ViewAuditLog)) {
+      console.warn(`[SECURITY] ${guild.name}: bot is missing View Audit Log. Anti-Nuke cannot work!`);
+    }
+    if (!me?.permissions.has(PermissionFlagsBits.Administrator)) {
+      console.warn(`[SECURITY] ${guild.name}: bot does not have Administrator. Some protections may fail.`);
+    }
   }
 });
 
@@ -1354,7 +1742,9 @@ client.on(Events.GuildMemberRemove, async member => {
   ).setThumbnail(member.user.displayAvatarURL()));
 });
 
-client.on(Events.GuildAuditLogEntryCreate, (entry, guild) => handleAuditEntry(entry, guild));
+client.on(Events.GuildAuditLogEntryCreate, (entry, guild) =>
+  handleAuditEntry(entry, guild).catch(err => console.error('[ANTI-NUKE ERROR]', err.message)));
+
 client.on(Events.ChannelDelete, ch => {
   if (!ch.guild) return;
   const childIds = ch.guild.channels.cache.filter(c => c.parentId === ch.id).map(c => c.id);
@@ -1367,7 +1757,24 @@ client.on(Events.GuildRoleDelete, role => {
 client.on(Events.InteractionCreate, async interaction => {
   try {
     if (interaction.isChatInputCommand()) {
-      await commands.get(interaction.commandName)?.run(interaction);
+      const command = commands.get(interaction.commandName);
+      if (!command) return;
+
+      // Checked again here because server admins can change who sees a command in Discord settings
+      if (command.perm && !interaction.memberPermissions?.has(command.perm)) {
+        return replyCard(interaction, secEmbed(`${E.WRONG} No Permission`, `${E.arrow} You cannot use this command.`));
+      }
+      if (command.ownerOnly && !isOwner(interaction)) {
+        await sendLog(interaction.guild, secEmbed(
+          `${E.warning} Blocked Settings Attempt`,
+          `${E.arrow} **User:** ${interaction.user} (\`${interaction.user.id}\`)\n${E.arrow} **Command:** \`/${interaction.commandName}\``
+        ), 'nuke');
+        return replyCard(interaction, secEmbed(
+          `${E.WRONG} Owner Only`,
+          `${E.arrow} Only the **server owner** can change security settings.`
+        ));
+      }
+      await command.run(interaction);
     } else if (interaction.isButton()) {
       await handleVerifyButton(interaction);
     }
