@@ -78,11 +78,18 @@ async function loadEmojis(app) {
 // ============================================================
 // CONFIG (defaults — per-server settings are saved in data/guild-config.json)
 // ============================================================
+// Sa CONFIG (palitan o dagdagan)
 const CONFIG = {
   spam: {
     maxMessages:  5,
     timeWindow:   4000,
     muteDuration: 5 * 60 * 1000,
+    // Premium values
+    premium: {
+      maxMessages: 3,
+      timeWindow: 3000,
+      muteDuration: 15 * 60 * 1000,
+    }
   },
   raid: {
     joinThreshold:     5,
@@ -90,18 +97,24 @@ const CONFIG = {
     action:            'kick',
     duration:          10 * 60 * 1000,
     minAccountAgeDays: 7,
+    premium: {
+      joinThreshold: 3,
+      joinWindow: 8000,
+      action: 'ban',
+      minAccountAgeDays: 14,
+    }
   },
   nuke: {
     maxScore:   3,
     timeWindow: 30000,
-    punishment: 'ban',   // default: ban | kick | strip
+    punishment: 'ban',
+    premium: {
+      maxScore: 1.5,          // mas mabilis mag-trigger
+      timeWindow: 15000,
+      punishment: 'ban',
+    }
   },
-  allowedDomains: [
-    'discord.com',
-    'tenor.com',
-    'giphy.com',
-    'imgur.com',
-  ],
+  // ...
 };
 
 const MAX_WHITELIST = 25;
@@ -173,7 +186,16 @@ function cfg(guildId) {
   g.whitelist  ??= [];
   g.logs       ??= {};
   for (const type of ['nuke', 'vc', 'msg']) g.logs[type] ??= null;
+  g.premium    ??= false;          // ← important
   return g;
+}
+function getConfig(guildId, section) {
+  const g = cfg(guildId);
+  const base = CONFIG[section];
+  if (g.premium && base.premium) {
+    return { ...base, ...base.premium };
+  }
+  return base;
 }
 
 // A module works only if it is ON (and, for Anti-Nuke modules, Anti-Nuke mode is ON too)
