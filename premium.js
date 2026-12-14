@@ -44,6 +44,18 @@ module.exports = function premium(core) {
    * Discord cannot let a bot stop an action before it happens. What CAN be done
    * is to remove the dangerous permissions from roles, so nobody can do it.
    * ======================================================== */
+  addCmd('premiummode', 'Turn premium hard security on or off (owner only)', async i => {
+  const on = i.options.getString('state', true) === 'on';
+  const g = cfg(i.guildId);
+  g.premium = on;
+  saveStore();
+  await logConfig(i, `**Premium hard mode** turned ${toggle(on)} **${on ? 'ON' : 'OFF'}**`);
+  return say(i, true, 'Premium Hard Mode',
+    `${toggle(on)} Anti-nuke, anti-spam, anti-raid, and anti-link are now ${on ? 'STRICT' : 'normal'}.`);
+}, c => c.addStringOption(o => o.setName('state').setDescription('Turn on or off').setRequired(true)
+  .addChoices({ name: 'On', value: 'on' }, { name: 'Off', value: 'off' })),
+OWNER, true);
+  
   addCmd('preventive', 'Remove dangerous permissions from all roles until turned off (owner only)', async i => {
     const on = i.options.getString('state', true) === 'on';
     const file = i.options.getAttachment('file');
