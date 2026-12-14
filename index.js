@@ -84,7 +84,6 @@ const CONFIG = {
     maxMessages:  5,
     timeWindow:   4000,
     muteDuration: 5 * 60 * 1000,
-    // Premium values
     premium: {
       maxMessages: 3,
       timeWindow: 3000,
@@ -109,13 +108,21 @@ const CONFIG = {
     timeWindow: 30000,
     punishment: 'ban',
     premium: {
-      maxScore: 1.5,          // mas mabilis mag-trigger
+      maxScore: 1.5,
       timeWindow: 15000,
       punishment: 'ban',
     }
   },
-  // ...
-};
+  // ✅ ADD link SECTION HERE — INSIDE the CONFIG object
+  link: {
+    allowedDomains: [
+      'youtube.com', 'youtu.be', 'discord.com', 'discord.gg',
+      'twitch.tv', 'twitter.com', 'x.com', 'reddit.com'
+    ]
+  }
+}; // ✅ Close CONFIG object HERE
+
+
 
 const MAX_WHITELIST = 25;
 
